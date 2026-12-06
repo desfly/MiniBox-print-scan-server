@@ -36,6 +36,12 @@ int main(void){
     assert(ipp_check_document_format(req,8)<0);
     req[9]=0x49;req[10]=255;req[11]=255;
     assert(ipp_check_document_format(req,n)<0);
+    /* Missing document-format uses the advertised PWG Raster default. */
+    {
+        static const unsigned char no_format[]={2,0,0,2,0,0,0,42,1,3};
+        assert(ipp_document_format_kind(no_format,sizeof no_format)==IPP_DOCUMENT_PWG_RASTER);
+        assert(ipp_check_document_format(no_format,sizeof no_format)==0);
+    }
     puts("IPP format gate OK");
     return 0;
 }

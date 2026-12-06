@@ -116,6 +116,9 @@ static int stream_document(int f){
    fprintf(stderr,"minibox-scand: scan job=%u stage=client-send errno=%d bytes=%zu\n",
            scan.id,errno,image_len);
    free(image);
+   /* The USB page may remain open on an ADF job when the HTTP client
+    * disconnects. Release the backend so the next scan starts cleanly. */
+   minibox_scan_stream_close(s);
    minibox_scan_session_fail(&scan);
    return -2;
   }

@@ -148,7 +148,17 @@ for label in ('print','validate'):
     assert len(wire)>9 and wire[2:4]==b'\x04\x0a', (label,wire.hex())
 assert not Path('/tmp/printed.bin').exists(), 'unsupported document was sent to the print sink'
 PY
-printf '\002\000\000\002\000\000\000\002\003\033EHello MiniBox\014\033E' >/tmp/print.req
+# Explicitly request octet-stream for the legacy RAW/PCL5 print regression.
+# A request without document-format legitimately uses the advertised PWG default.
+python3 - <<'PY'
+from pathlib import Path
+key = b'document-format'
+value = b'application/octet-stream'
+ipp = (bytes((2,0,0,2,0,0,0,2,1,0x49)) +
+       len(key).to_bytes(2,'big') + key +
+       len(value).to_bytes(2,'big') + value + b'\x03')
+Path('/tmp/print.req').write_bytes(ipp + b'\x1bEHello MiniBox\x0c\x1bE')
+PY
 printf '\033EHello MiniBox\014\033E' >/tmp/document.expected
 curl -fsS -o /tmp/print.out -H 'Content-Type: application/ipp' --data-binary @/tmp/print.req http://127.0.0.1:18631/ipp/print
 cmp /tmp/document.expected /tmp/printed.bin
@@ -185,6 +195,30 @@ assert b') HP-PCL XL;2;1;' in out
 assert b'\xc0\x02\xf8\x03\x6a' in out, out.hex()  # ColorSpace=eRGB; SetColorSpace
 assert b'\xc0\x02\xf8\x65\xb1\xfa' in out, out.hex()  # CompressMode=eJPEG; ReadImage
 assert b'\xff\xd8\xff\xe0' in out and b'JFIF' in out, out.hex()
+PY
+# With document-format omitted, RFC 8011 selects advertised image/pwg-raster.
+# Exercise the live Print-Job path, not only the small IPP parser unit test.
+python3 - <<'PY'
+from pathlib import Path
+explicit=Path('/tmp/pwg-print.req').read_bytes()
+group=explicit.index(b'document-format')-3
+assert explicit[group]==0x49
+name_len=int.from_bytes(explicit[group+1:group+3],'big')
+val_len_pos=group+3+name_len
+val_len=int.from_bytes(explicit[val_len_pos:val_len_pos+2],'big')
+end=val_len_pos+2+val_len
+assert explicit[end]==3
+default=explicit[:group] + b'\x03' + explicit[end+1:]
+Path('/tmp/pwg-default-print.req').write_bytes(default)
+PY
+curl -fsS -o /tmp/pwg-default-print.out -H 'Content-Type: application/ipp' --data-binary @/tmp/pwg-default-print.req http://127.0.0.1:18631/ipp/print
+python3 - <<'PY'
+from pathlib import Path
+wire=Path('/tmp/pwg-default-print.out').read_bytes()
+assert len(wire)>9 and wire[2:4]==b'\x00\x00',wire.hex()
+out=Path('/tmp/printed.bin').read_bytes()
+assert b'@PJL ENTER LANGUAGE=PCLXL' in out, 'omitted format did not produce PCL XL'
+assert b'JFIF' in out, 'omitted format did not encode JPEG'
 PY
 python3 tests/test-large-print.py >/tmp/large.size
 [ "$(cat /tmp/large.size)" -gt 65536 ]
