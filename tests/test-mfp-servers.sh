@@ -220,6 +220,7 @@ out=Path('/tmp/printed.bin').read_bytes()
 assert b'@PJL ENTER LANGUAGE=PCLXL' in out, 'omitted format did not produce PCL XL'
 assert b'JFIF' in out, 'omitted format did not encode JPEG'
 PY
+python3 tests/test-windows-ipp-job.py
 python3 tests/test-large-print.py >/tmp/large.size
 [ "$(cat /tmp/large.size)" -gt 65536 ]
 cmp /tmp/large.expected /tmp/printed.bin
@@ -245,6 +246,9 @@ assert b'201 Created' in response, response
 open('/tmp/scan.headers', 'wb').write(response.split(b'\r\n\r\n', 1)[0] + b'\r\n')
 PY
 grep -qi '^Location: /eSCL/ScanJobs/1' /tmp/scan.headers
+for suffix in '' /Incorrect /NextDocumentExtra; do
+    [ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:18080/eSCL/ScanJobs/1$suffix")" = 404 ]
+done
 code=$(curl -sS -D /tmp/next.headers -o /tmp/next.out -w '%{http_code}' http://127.0.0.1:18080/eSCL/ScanJobs/1/NextDocument); [ "$code" = 200 ]
 grep -qi '^Content-Type: image/jpeg' /tmp/next.headers
 printf '\377\330MINIBOX\377\331' >/tmp/next.expected
@@ -264,6 +268,10 @@ code=$(curl -sS -D /tmp/failed-job2.headers -o /tmp/failed-job2.out -w '%{http_c
 [ "$code" = 201 ]
 grep -qi '^Location: /eSCL/ScanJobs/2' /tmp/failed-job2.headers
 grep -q 'stage=backend-open' /tmp/scand-open-fail.log
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:18081/eSCL/ScanJobs/2)
+[ "$code" = 200 ]
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: text/xml' --data-binary @/tmp/scan.xml http://127.0.0.1:18081/eSCL/ScanJobs)
+[ "$code" = 201 ]
 # Failure on the *first image read* must not produce HTTP 200 or a fake JPEG.
 MINIBOX_TEST_SCAN_READ_FAIL=1 /tmp/minibox-scand 18082 >/tmp/scand-read-fail.log 2>&1 & R=$!
 trap 'kill $P $S $F $R 2>/dev/null || true; rm -rf "$USBROOT"' EXIT INT TERM

@@ -32,7 +32,7 @@ static unsigned long long mono_ms(void){
            (unsigned long long)t.tv_nsec/1000000ULL;
 }
 static void on_signal(int sig){(void)sig;stop=1;}
-static int send_all(int fd,const void*vp,size_t n){const unsigned char*p=vp;while(n){ssize_t w=send(fd,p,n,0);if(w<0){if(errno==EINTR)continue;return-1;}p+=w;n-=(size_t)w;}return 0;}
+static int send_all(int fd,const void*vp,size_t n){const unsigned char*p=vp;while(n){ssize_t w=send(fd,p,n,0);if(w<0){if(errno==EINTR)continue;return-1;}if(!w)return-1;p+=w;n-=(size_t)w;}return 0;}
 static void reply_data(int fd,int code,const char*reason,const char*type,const void*body,size_t n){char h[512];int m=snprintf(h,sizeof h,"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",code,reason,type,n);if(m>0){(void)send_all(fd,h,(size_t)m);if(n)(void)send_all(fd,body,n);}}
 static void reply_text(int fd,int code,const char*reason,const char*body){reply_data(fd,code,reason,"text/plain",body,strlen(body));}
 #ifdef MINIBOX_TEST_PRINT_SINK
@@ -84,11 +84,93 @@ static void ipp_job_reply(int fd,const struct ipp_request*r,uint32_t id,uint32_t
     if(!n){ipp_reply(fd,r,0x0500);return;}
     reply_data(fd,200,"OK","application/ipp",out,n);
 }
-static uint32_t alloc_job_id(void){uint32_t id=next_print_job++;if(!id){id=next_print_job++;if(!id)id=1;}return id;}
-static uint32_t active_job_id;
-static uint32_t active_job_state=9;
+enum { JOB_PENDING=3, JOB_PROCESSING=5, JOB_CANCELED=7,
+       JOB_ABORTED=8, JOB_COMPLETED=9 };
+static struct print_job_record { uint32_t id,state; unsigned long long expires; } jobs[8];
+static unsigned job_slot;
+static int pending(struct print_job_record *j){
+    if(j->state==JOB_PENDING&&mono_ms()>=j->expires)j->state=JOB_ABORTED;
+    return j->state==JOB_PENDING;
+}
+static struct print_job_record *find_job(uint32_t id){
+    size_t i;
+    for(i=0;i<sizeof jobs/sizeof jobs[0];i++)
+        if(id&&jobs[i].id==id){(void)pending(&jobs[i]);return &jobs[i];}
+    return NULL;
+}
+static struct print_job_record *new_job(uint32_t state){
+    size_t i;
+    for(i=0;i<sizeof jobs/sizeof jobs[0];i++){
+        struct print_job_record *j=&jobs[job_slot++%(sizeof jobs/sizeof jobs[0])];
+        if(pending(j))continue;
+        if(next_print_job>0x7fffffffu)next_print_job=1;
+        j->id=next_print_job++;
+        j->state=state;
+        j->expires=mono_ms()+600000;
+        return j;
+    }
+    return NULL;
+}
+static struct print_job_record *document_job(int fd,const struct ipp_request *r,
+                                              const unsigned char *b,size_t len){
+    struct print_job_record *j;
+    uint32_t id;
+    int last;
+    if(r->operation==IPP_OP_PRINT_JOB){
+        j=new_job(JOB_PROCESSING);
+        if(!j)ipp_reply(fd,r,0x0507);
+        return j;
+    }
+    if(ipp_parse_job_target(b,len,&id,&last)||last<0){
+        ipp_reply(fd,r,0x0400);return NULL;
+    }
+    j=find_job(id);
+    if(!j){ipp_reply(fd,r,0x0406);return NULL;}
+    if(!last||j->state!=JOB_PENDING){
+        ipp_reply(fd,r,0x0404);return NULL;
+    }
+    j->state=JOB_PROCESSING;
+    return j;
+}
+static void manage_job(int fd,const struct ipp_request *r,const unsigned char *b,size_t len){
+    struct print_job_record *j=NULL;
+    uint32_t id;
+    int last;
+    size_t off,i;
+    if(ipp_document_offset(b,len,&off)||off!=len){ipp_reply(fd,r,0x0400);return;}
+    if(r->operation==IPP_OP_CREATE_JOB){
+        uint16_t status;
+        int format=ipp_check_document_format(b,len);
+        status=format>0?0x040a:format<0?0x0400:0;
+        if(status){ipp_reply(fd,r,status);return;}
+        j=new_job(JOB_PENDING);
+        if(!j){ipp_reply(fd,r,0x0507);return;}
+    }else if(r->operation==IPP_OP_GET_JOBS){
+        for(i=0;i<sizeof jobs/sizeof jobs[0];i++)
+            if(pending(&jobs[i])){j=&jobs[i];break;}
+        if(!j){ipp_reply(fd,r,0);return;}
+    }else{
+        if(ipp_parse_job_target(b,len,&id,&last)){ipp_reply(fd,r,0x0400);return;}
+        j=find_job(id);
+        if(!j){ipp_reply(fd,r,0x0406);return;}
+        if(r->operation==IPP_OP_CANCEL_JOB){
+            if(j->state!=JOB_PENDING){ipp_reply(fd,r,0x0404);return;}
+            j->state=JOB_CANCELED;
+        }
+    }
+    ipp_job_reply(fd,r,j->id,j->state);
+}
 static int read_more(int fd,unsigned char*b,size_t*used,size_t cap,size_t total){ssize_t n;size_t want;if(*used>=cap||*used>=total)return-1;want=cap-*used;if(want>total-*used)want=total-*used;n=minibox_recv_retry(fd,b+*used,want);if(n<=0)return-1;*used+=(size_t)n;return 0;}
-static void serve_post(int fd,unsigned char*body,size_t have,size_t total){struct ipp_request r;size_t off=0;int dr,format;print_session*ps=0;unsigned char io[IO_CHUNK];size_t consumed,remain;unsigned long long started_ms=mono_ms(),opened_ms=0;if(have<8){while(have<8&&have<total)if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}}if(ipp_parse_header(body,have,&r)){reply_text(fd,400,"Bad Request","invalid IPP header\n");return;}fprintf(stderr,"minibox-printerd: ipp operation=%s(0x%04x) request_id=%lu body_len=%zu mode=length\n",ipp_operation_name(r.operation),(unsigned)r.operation,(unsigned long)r.request_id,total);if(r.operation==IPP_OP_VALIDATE_JOB){while(have<total&&have<IPP_PREFIX_CAP){if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP attributes\n");return;}}if(have!=total){ipp_reply(fd,&r,0x0400);return;}dr=ipp_check_document_format(body,have);ipp_reply(fd,&r,dr>0?0x040a:dr<0?0x0400:0);return;}if(r.operation==IPP_OP_CREATE_JOB){while(have<total){size_t want=total-have>sizeof io?sizeof io:total-have;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}have+=(size_t)n;}active_job_id=alloc_job_id();active_job_state=5;ipp_job_reply(fd,&r,active_job_id,active_job_state);return;}if(r.operation==IPP_OP_GET_JOB_ATTRIBUTES){while(have<total){size_t want=total-have>sizeof io?sizeof io:total-have;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}have+=(size_t)n;}if(!active_job_id){ipp_reply(fd,&r,0x0406);return;}ipp_job_reply(fd,&r,active_job_id,active_job_state);return;}if(r.operation==IPP_OP_GET_JOBS){while(have<total){size_t want=total-have>sizeof io?sizeof io:total-have;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}have+=(size_t)n;}if(active_job_id&&active_job_state<9)ipp_job_reply(fd,&r,active_job_id,active_job_state);else ipp_reply(fd,&r,0);return;}if(r.operation==IPP_OP_CANCEL_JOB){while(have<total){size_t want=total-have>sizeof io?sizeof io:total-have;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}have+=(size_t)n;}if(!active_job_id){ipp_reply(fd,&r,0x0406);return;}active_job_state=7;ipp_job_reply(fd,&r,active_job_id,active_job_state);return;}if(r.operation==IPP_OP_GET_PRINTER_ATTRIBUTES){if(total>IPP_PREFIX_CAP){ipp_reply(fd,&r,0x0400);return;}while(have<total){if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP attributes\n");return;}}ipp_attributes_reply(fd,&r,body,have);return;}if(r.operation!=IPP_OP_PRINT_JOB&&r.operation!=IPP_OP_SEND_DOCUMENT){while(have<total){size_t want=total-have>sizeof io?sizeof io:total-have;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}have+=(size_t)n;}ipp_reply(fd,&r,0x0501);return;}for(;;){dr=ipp_document_offset(body,have,&off);if(!dr)break;if(have>=total||have>=IPP_PREFIX_CAP){ipp_reply(fd,&r,0x0400);return;}if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP attributes\n");return;}}if(off>=total){ipp_reply(fd,&r,0x0400);return;}format=ipp_document_format_kind(body,off);
+static void serve_post(int fd,unsigned char*body,size_t have,size_t total){struct ipp_request r;size_t off=0;int dr,format;print_session*ps=0;unsigned char io[IO_CHUNK];size_t consumed,remain;unsigned long long started_ms=mono_ms(),opened_ms=0;if(have<8){while(have<8&&have<total)if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}}if(ipp_parse_header(body,have,&r)){reply_text(fd,400,"Bad Request","invalid IPP header\n");return;}fprintf(stderr,"minibox-printerd: ipp operation=%s(0x%04x) request_id=%lu body_len=%zu mode=length\n",ipp_operation_name(r.operation),(unsigned)r.operation,(unsigned long)r.request_id,total);if(r.operation==IPP_OP_VALIDATE_JOB){while(have<total&&have<IPP_PREFIX_CAP){if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP attributes\n");return;}}if(have!=total){ipp_reply(fd,&r,0x0400);return;}dr=ipp_check_document_format(body,have);ipp_reply(fd,&r,dr>0?0x040a:dr<0?0x0400:0);return;}if(r.operation==IPP_OP_CREATE_JOB||r.operation==IPP_OP_GET_JOB_ATTRIBUTES||
+   r.operation==IPP_OP_GET_JOBS||r.operation==IPP_OP_CANCEL_JOB){
+    if(total>IPP_PREFIX_CAP){ipp_reply(fd,&r,0x0400);return;}
+    while(have<total){
+        if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){
+            reply_text(fd,400,"Bad Request","truncated IPP attributes\n");return;
+        }
+    }
+    manage_job(fd,&r,body,have);return;
+}if(r.operation==IPP_OP_GET_PRINTER_ATTRIBUTES){if(total>IPP_PREFIX_CAP){ipp_reply(fd,&r,0x0400);return;}while(have<total){if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP attributes\n");return;}}ipp_attributes_reply(fd,&r,body,have);return;}if(r.operation!=IPP_OP_PRINT_JOB&&r.operation!=IPP_OP_SEND_DOCUMENT){while(have<total){size_t want=total-have>sizeof io?sizeof io:total-have;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}have+=(size_t)n;}ipp_reply(fd,&r,0x0501);return;}for(;;){dr=ipp_document_offset(body,have,&off);if(!dr)break;if(have>=total||have>=IPP_PREFIX_CAP){ipp_reply(fd,&r,0x0400);return;}if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP attributes\n");return;}}if(off>=total){ipp_reply(fd,&r,0x0400);return;}format=ipp_document_format_kind(body,off);
 fprintf(stderr,"minibox-printerd: document-format=%s path=content-length\n",
         format==IPP_DOCUMENT_PWG_RASTER?"pwg":
         format==IPP_DOCUMENT_RAW?"raw":
@@ -100,7 +182,10 @@ if(have>off){
     for(i=0;i<sn;i++)fprintf(stderr,"%02X",(unsigned)body[off+i]);
     fprintf(stderr,"\n");
 }
-if(ps_open(&ps)){fprintf(stderr,"minibox-printerd: stage=usb-open-failed path=content-length elapsed_ms=%llu\n",mono_ms()-started_ms);ipp_reply(fd,&r,0x0507);return;}opened_ms=mono_ms();consumed=have;remain=total-consumed;if(format==IPP_DOCUMENT_PWG_RASTER){struct mb_pwg_pcl cv;int prc=0;pwg_sink_failed=0;mb_pwg_pcl_init(&cv);if(have>off)prc=mb_pwg_pcl_feed(&cv,body+off,have-off,pwg_write,ps);while(!prc&&remain){size_t want=remain>sizeof io?sizeof io:remain;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){mb_pwg_pcl_reset(&cv);ps_close(ps);reply_text(fd,400,"Bad Request","truncated PWG Raster document\n");return;}prc=mb_pwg_pcl_feed(&cv,io,(size_t)n,pwg_write,ps);remain-=(size_t)n;}if(!prc)prc=mb_pwg_pcl_finish(&cv,pwg_write,ps);fprintf(stderr,"minibox-printerd: stage=pwg-length-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu\n",prc,cv.pages,total-off,mono_ms()-started_ms,opened_ms-started_ms);if(prc)fprintf(stderr,"minibox-printerd: stage=pwg-raster rc=%d\n",prc);mb_pwg_pcl_reset(&cv);if(prc){int sink_failed=pwg_sink_failed;ps_close(ps);fprintf(stderr,"minibox-printerd: stage=pwg-error kind=%s rc=%d\n",sink_failed?"usb-io":"pwg-parse-or-encode",prc);ipp_reply(fd,&r,sink_failed?0x0507:0x0400);return;}}else{if(have>off&&ps_write(ps,body+off,have-off)){ps_close(ps);ipp_reply(fd,&r,0x0507);return;}while(remain){size_t want=remain>sizeof io?sizeof io:remain;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){ps_close(ps);reply_text(fd,400,"Bad Request","truncated print document\n");return;}if(ps_write(ps,io,(size_t)n)){ps_close(ps);ipp_reply(fd,&r,0x0507);return;}remain-=(size_t)n;}}ps_close(ps);fprintf(stderr,"minibox-printerd: stage=job-closed path=content-length input_bytes=%zu elapsed_ms=%llu\n",total-off,mono_ms()-started_ms);if(r.operation==IPP_OP_SEND_DOCUMENT){if(!active_job_id){ipp_reply(fd,&r,0x0406);return;}active_job_state=9;ipp_job_reply(fd,&r,active_job_id,active_job_state);}else{uint32_t id=alloc_job_id();active_job_id=id;active_job_state=9;ipp_job_reply(fd,&r,id,active_job_state);}}
+struct print_job_record *job=document_job(fd,&r,body,off);
+if(!job)return;
+job->state=JOB_ABORTED;
+if(ps_open(&ps)){fprintf(stderr,"minibox-printerd: stage=usb-open-failed path=content-length elapsed_ms=%llu\n",mono_ms()-started_ms);ipp_reply(fd,&r,0x0507);return;}opened_ms=mono_ms();consumed=have;remain=total-consumed;if(format==IPP_DOCUMENT_PWG_RASTER){struct mb_pwg_pcl cv;int prc=0;pwg_sink_failed=0;mb_pwg_pcl_init(&cv);if(have>off)prc=mb_pwg_pcl_feed(&cv,body+off,have-off,pwg_write,ps);while(!prc&&remain){size_t want=remain>sizeof io?sizeof io:remain;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){mb_pwg_pcl_reset(&cv);ps_close(ps);reply_text(fd,400,"Bad Request","truncated PWG Raster document\n");return;}prc=mb_pwg_pcl_feed(&cv,io,(size_t)n,pwg_write,ps);remain-=(size_t)n;}if(!prc)prc=mb_pwg_pcl_finish(&cv,pwg_write,ps);fprintf(stderr,"minibox-printerd: stage=pwg-length-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu\n",prc,cv.pages,total-off,mono_ms()-started_ms,opened_ms-started_ms);if(prc)fprintf(stderr,"minibox-printerd: stage=pwg-raster rc=%d\n",prc);mb_pwg_pcl_reset(&cv);if(prc){int sink_failed=pwg_sink_failed;ps_close(ps);fprintf(stderr,"minibox-printerd: stage=pwg-error kind=%s rc=%d\n",sink_failed?"usb-io":"pwg-parse-or-encode",prc);ipp_reply(fd,&r,sink_failed?0x0507:0x0400);return;}}else{if(have>off&&ps_write(ps,body+off,have-off)){ps_close(ps);ipp_reply(fd,&r,0x0507);return;}while(remain){size_t want=remain>sizeof io?sizeof io:remain;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){ps_close(ps);reply_text(fd,400,"Bad Request","truncated print document\n");return;}if(ps_write(ps,io,(size_t)n)){ps_close(ps);ipp_reply(fd,&r,0x0507);return;}remain-=(size_t)n;}}ps_close(ps);fprintf(stderr,"minibox-printerd: stage=job-closed path=content-length input_bytes=%zu elapsed_ms=%llu\n",total-off,mono_ms()-started_ms);job->state=JOB_COMPLETED;ipp_job_reply(fd,&r,job->id,job->state);}
 static ssize_t chunk_read_limited(struct minibox_chunk_reader *r,unsigned char *buf,size_t cap,size_t *total){
     ssize_t n=minibox_chunk_read(r,buf,cap);
     if(n<=0)return n;
@@ -167,6 +252,10 @@ static void serve_post_chunked(int fd,const unsigned char *initial,size_t initia
         for(i=0;i<sn;i++)fprintf(stderr,"%02X",(unsigned)prefix[off+i]);
         fprintf(stderr,"\n");
     }
+    if(have==off&&cr.done){ipp_reply(fd,&r,0x0400);return;}
+    struct print_job_record *job=document_job(fd,&r,prefix,off);
+    if(!job)return;
+    job->state=JOB_ABORTED;
     if(ps_open(&ps)){
         fprintf(stderr,"minibox-printerd: stage=usb-open-failed elapsed_ms=%llu\n",
                 mono_ms()-started_ms);
@@ -206,10 +295,24 @@ static void serve_post_chunked(int fd,const unsigned char *initial,size_t initia
     ps_close(ps);
     fprintf(stderr,"minibox-printerd: stage=job-closed input_bytes=%zu elapsed_ms=%llu\n",
             total-off,mono_ms()-started_ms);
-    if(r.operation==IPP_OP_SEND_DOCUMENT){if(!active_job_id){ipp_reply(fd,&r,0x0406);return;}active_job_state=9;ipp_job_reply(fd,&r,active_job_id,active_job_state);}else{uint32_t id=alloc_job_id();ipp_job_reply(fd,&r,id,9);}
+    job->state=JOB_COMPLETED;
+    ipp_job_reply(fd,&r,job->id,job->state);
 }
 static int headers_complete(const unsigned char*b,size_t n){size_t i;for(i=0;i+3<n;i++)if(b[i]=='\r'&&b[i+1]=='\n'&&b[i+2]=='\r'&&b[i+3]=='\n')return 1;return 0;}
-static void serve(int fd){unsigned char head[HTTP_HEAD_CAP],prefix[IPP_PREFIX_CAP];size_t used=0,initial;struct minibox_http_body hb;int pr;char method[16],path[256];while(!headers_complete(head,used)&&used<sizeof head){ssize_t n=minibox_recv_retry(fd,head+used,sizeof head-used);if(n<=0)return;used+=(size_t)n;}if(!headers_complete(head,used)){reply_text(fd,431,"Request Header Fields Too Large","headers too large\n");return;}if(sscanf((const char*)head,"%15s %255s",method,path)!=2){reply_text(fd,400,"Bad Request","bad request\n");return;}if(!strcmp(method,"GET")&&!strcmp(path,"/health")){reply_text(fd,200,"OK",minibox_m1522_present()?"minibox-printerd ok; mfp=connected\n":"minibox-printerd ok; mfp=disconnected\n");return;}if(strcmp(path,"/ipp/print")){reply_text(fd,404,"Not Found","not found\n");return;}if(strcmp(method,"POST")){reply_text(fd,405,"Method Not Allowed","POST required\n");return;}pr=minibox_http_parse_body(head,used,&hb);if(pr){reply_text(fd,pr==-3?411:400,pr==-3?"Length Required":"Bad Request",pr==-3?"Content-Length or chunked transfer required\n":"invalid HTTP request framing\n");return;}if(hb.chunked){serve_post_chunked(fd,head+hb.header_bytes,hb.buffered_body);return;}if(hb.content_length>MAX_PRINT_JOB){reply_text(fd,413,"Payload Too Large","print job too large\n");return;}initial=hb.buffered_body;if(initial>sizeof prefix)initial=sizeof prefix;if(initial)memcpy(prefix,head+hb.header_bytes,initial);if(hb.content_length<8){reply_text(fd,400,"Bad Request","IPP header too short\n");return;}serve_post(fd,prefix,initial,hb.content_length);}
+static void serve(int fd){unsigned char head[HTTP_HEAD_CAP+1],prefix[IPP_PREFIX_CAP];size_t used=0,initial;struct minibox_http_body hb;int pr;char method[16],path[256];while(!headers_complete(head,used)&&used<HTTP_HEAD_CAP){ssize_t n=minibox_recv_retry(fd,head+used,HTTP_HEAD_CAP-used);if(n<=0)return;used+=(size_t)n;}if(!headers_complete(head,used)){reply_text(fd,431,"Request Header Fields Too Large","headers too large\n");return;}head[used]=0;if(sscanf((const char*)head,"%15s %255s",method,path)!=2){reply_text(fd,400,"Bad Request","bad request\n");return;}if(!strcmp(method,"GET")&&!strcmp(path,"/health")){reply_text(fd,200,"OK",minibox_m1522_present()?"minibox-printerd ok; mfp=connected\n":"minibox-printerd ok; mfp=disconnected\n");return;}if(strcmp(path,"/ipp/print")){reply_text(fd,404,"Not Found","not found\n");return;}if(strcmp(method,"POST")){reply_text(fd,405,"Method Not Allowed","POST required\n");return;}pr=minibox_http_parse_body(head,used,&hb);
+if(pr){
+    if(pr==-5)reply_text(fd,417,"Expectation Failed","unsupported HTTP expectation\n");
+    else reply_text(fd,pr==-3?411:400,pr==-3?"Length Required":"Bad Request",pr==-3?"Content-Length or chunked transfer required\n":"invalid HTTP request framing\n");
+    return;
+}
+if(!hb.chunked&&hb.content_length>MAX_PRINT_JOB){reply_text(fd,413,"Payload Too Large","print job too large\n");return;}
+if(!hb.chunked&&hb.content_length<8){reply_text(fd,400,"Bad Request","IPP header too short\n");return;}
+if(hb.expect_continue){
+    static const char interim[]="HTTP/1.1 100 Continue\r\n\r\n";
+    if(send_all(fd,interim,sizeof interim-1))return;
+}
+if(hb.chunked){serve_post_chunked(fd,head+hb.header_bytes,hb.buffered_body);return;}
+initial=hb.buffered_body;if(initial>sizeof prefix)initial=sizeof prefix;if(initial)memcpy(prefix,head+hb.header_bytes,initial);serve_post(fd,prefix,initial,hb.content_length);}
 /* RAW 9100: the existing HP PCL 6 driver renders on Windows.
  * This endpoint transports its bytes unchanged through the same USB session.
  * IPP and RAW are serialized in this process to prevent USB interleaving.
@@ -264,7 +367,7 @@ int main(int argc,char**argv){
     if(s<0){perror("ipp bind/listen");return 1;}
     raw=listen_tcp(rawport);
     if(raw<0){perror("raw9100 bind/listen");close(s);return 1;}
-    signal(SIGINT,on_signal);signal(SIGTERM,on_signal);
+    signal(SIGINT,on_signal);signal(SIGTERM,on_signal);signal(SIGPIPE,SIG_IGN);
     fprintf(stderr,"minibox-printerd: listening IPP=%d RAW=%d\n",port,rawport);
     while(!stop){
         fd_set rd;int c,ready,server;

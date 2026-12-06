@@ -54,7 +54,8 @@ int mb_wsdd_run(volatile sig_atomic_t *stop){
     struct sockaddr_in bind_addr,peer;struct in_addr multicast;
     struct mb_wsd_identity identity;
     if(!stop||multicast_addr(&multicast))return -EINVAL;
-    rc=mb_wsd_get_identity(&identity);if(rc)return rc;
+    while(!*stop&&mb_wsd_get_identity(&identity))sleep(1);
+    if(*stop)return 0;
     fd=socket(AF_INET,SOCK_DGRAM,0);if(fd<0)return -errno;
     (void)setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof one);
     memset(&bind_addr,0,sizeof bind_addr);bind_addr.sin_family=AF_INET;

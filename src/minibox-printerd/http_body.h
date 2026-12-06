@@ -8,6 +8,7 @@ struct minibox_http_body {
     size_t content_length;
     size_t buffered_body;
     int chunked;
+    int expect_continue;
 };
 
 struct minibox_chunk_reader {

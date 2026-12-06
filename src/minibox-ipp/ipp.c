@@ -6,7 +6,7 @@ int ipp_document_offset(const unsigned char*b,size_t n,size_t*off){size_t p=8;if
 
 /* Identify the document data that follows the IPP attribute section.
  * Raw PCL remains supported for the proven Windows path. PWG Raster is
- * converted by printerd to bounded monochrome PCL5 before USB. */
+ * converted by printerd to the M1522 PCL XL stream before USB. */
 int ipp_document_format_kind(const unsigned char *buf,size_t len) {
     static const char key[]="document-format";
     static const char raw[]="application/octet-stream";
@@ -40,6 +40,55 @@ int ipp_document_format_kind(const unsigned char *buf,size_t len) {
 int ipp_check_document_format(const unsigned char *buf,size_t len) {
     int k=ipp_document_format_kind(buf,len);
     return k==IPP_DOCUMENT_MALFORMED?-1:k==IPP_DOCUMENT_UNSUPPORTED?1:0;
+}
+
+/* A target is carried as an integer job-id or as our returned job-uri.
+ * Read only operation attributes and require an explicit final document. */
+int ipp_parse_job_target(const unsigned char *buf,size_t len,uint32_t *id,int *last){
+    size_t p=8;
+    int operation=0;
+    *id=0;
+    *last=-1;
+    while(p<len){
+        unsigned char tag=buf[p++];
+        size_t nl,vl;
+        const unsigned char *name,*value;
+        uint32_t target=0;
+        if(tag==0x03)return *id?0:-1;
+        if(tag<0x10){operation=tag==0x01;continue;}
+        if(len-p<2)return -1;
+        nl=((size_t)buf[p]<<8)|buf[p+1];p+=2;
+        if(nl>len-p||len-p-nl<2)return -1;
+        name=buf+p;p+=nl;
+        vl=((size_t)buf[p]<<8)|buf[p+1];p+=2;
+        if(vl>len-p)return -1;
+        value=buf+p;p+=vl;
+        if(!operation)continue;
+        if(nl==13&&!memcmp(name,"last-document",13)){
+            if(tag!=0x22||vl!=1||value[0]>1||*last!=-1)return -1;
+            *last=value[0];
+            continue;
+        }
+        if(nl==6&&!memcmp(name,"job-id",6)){
+            if(tag!=0x21||vl!=4)return -1;
+            target=((uint32_t)value[0]<<24)|((uint32_t)value[1]<<16)|
+                   ((uint32_t)value[2]<<8)|value[3];
+        }else if(nl==7&&!memcmp(name,"job-uri",7)){
+            static const char path[]="/ipp/print/jobs/";
+            size_t i=6;
+            if(tag!=0x45||vl<=i||memcmp(value,"ipp://",i))return -1;
+            while(i<vl&&value[i]!='/')i++;
+            if(i==6||vl-i<sizeof path||memcmp(value+i,path,sizeof path-1))return -1;
+            for(i+=sizeof path-1;i<vl;i++){
+                unsigned digit=(unsigned)value[i]-'0';
+                if(digit>9||target>(0x7fffffffu-digit)/10)return -1;
+                target=target*10+digit;
+            }
+        }else continue;
+        if(!target||target>0x7fffffffu||(*id&&*id!=target))return -1;
+        *id=target;
+    }
+    return -1;
 }
 
 const char*ipp_operation_name(uint16_t op){switch(op){case IPP_OP_PRINT_JOB:return"Print-Job";case IPP_OP_VALIDATE_JOB:return"Validate-Job";case IPP_OP_CREATE_JOB:return"Create-Job";case IPP_OP_SEND_DOCUMENT:return"Send-Document";case IPP_OP_CANCEL_JOB:return"Cancel-Job";case IPP_OP_GET_JOB_ATTRIBUTES:return"Get-Job-Attributes";case IPP_OP_GET_JOBS:return"Get-Jobs";case IPP_OP_GET_PRINTER_ATTRIBUTES:return"Get-Printer-Attributes";default:return"Unknown";}}

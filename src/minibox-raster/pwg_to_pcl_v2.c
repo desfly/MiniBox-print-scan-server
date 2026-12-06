@@ -588,14 +588,6 @@ static int consume_byte(struct mb_pwg_pcl *s,unsigned char ch,
             s->phase=MB_PWG_CONTROL;
         }
         return 0;
-    case MB_PWG_LITERAL:
-        if(s->line_used>=s->line_cap||!s->token_bytes_left)return -1;
-        s->line[s->line_used++]=ch;s->token_bytes_left--;
-        if(!s->token_bytes_left){
-            if(s->line_used==s->bytes_per_line)return emit_line(s,fn,ctx);
-            s->phase=MB_PWG_CONTROL;
-        }
-        return 0;
     default:return -1;
     }
 }
@@ -603,8 +595,18 @@ int mb_pwg_pcl_feed(struct mb_pwg_pcl *s,const unsigned char *data,size_t len,
                     mb_pwg_write_fn fn,void *ctx){
     size_t i;int rc;
     if(!s||(!data&&len)||!fn||s->failed)return -1;
-    for(i=0;i<len;i++){
-        rc=consume_byte(s,data[i],fn,ctx);
+    for(i=0;i<len;){
+        if(s->phase==MB_PWG_LITERAL){
+            size_t n=s->token_bytes_left;
+            if(n>len-i)n=len-i;
+            memcpy(s->line+s->line_used,data+i,n);
+            s->line_used+=n;
+            s->token_bytes_left-=(unsigned)n;
+            i+=n;
+            if(s->token_bytes_left)continue;
+            s->phase=MB_PWG_CONTROL;
+            rc=s->line_used==s->bytes_per_line?emit_line(s,fn,ctx):0;
+        }else rc=consume_byte(s,data[i++],fn,ctx);
         if(rc){s->failed=rc;return rc;}
     }
     return 0;

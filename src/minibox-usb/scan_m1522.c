@@ -100,7 +100,8 @@ int m1522_scan_read(struct m1522_scan_handle *h,unsigned char *buf,size_t cap,si
     for(;;){
         done=0;
         r=libusb_bulk_transfer(h->dev,h->bulk_in,buf,(int)cap,&done,timeout_ms);
-        if(!r && done>0){
+        /* A timed-out bulk read can still consume a prefix from the endpoint. */
+        if((!r||r==LIBUSB_ERROR_TIMEOUT)&&done>0){
             *got=(size_t)done;
             return 0;
         }

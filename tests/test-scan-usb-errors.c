@@ -32,9 +32,13 @@ int main(void)
     mock_bytes = 5;
     mock_status = LIBUSB_ERROR_TIMEOUT;
     assert(m1522_scan_write(&h, buf, sizeof buf, 5000) == LIBUSB_ERROR_TIMEOUT);
+    assert(m1522_scan_read(&h, buf, sizeof buf, &got, 5000) == 0);
+    assert(got == 5);
+    mock_bytes = 0;
     assert(m1522_scan_read(&h, buf, sizeof buf, &got, 5000) == LIBUSB_ERROR_TIMEOUT);
     assert(got == 0);
 
+    mock_bytes = 5;
     mock_status = LIBUSB_SUCCESS;
     assert(m1522_scan_write(&h, buf, sizeof buf, 5000) == 5);
     assert(m1522_scan_read(&h, buf, sizeof buf, &got, 5000) == 0);

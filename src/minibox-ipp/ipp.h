@@ -13,6 +13,7 @@ enum ipp_document_kind {
 int ipp_parse_header(const unsigned char *buf,size_t len,struct ipp_request *r);
 int ipp_raw_format_supported(const unsigned char *buf,size_t len);
 int ipp_document_offset(const unsigned char *buf,size_t len,size_t *offset);
+int ipp_parse_job_target(const unsigned char *buf,size_t len,uint32_t *id,int *last);
 int ipp_document_format_kind(const unsigned char *buf,size_t len);
 /* Inspect a complete IPP attribute section. 0: supported (raw or PWG Raster); 1: explicit unsupported format; -1: malformed/incomplete. */
 int ipp_check_document_format(const unsigned char *buf,size_t len);

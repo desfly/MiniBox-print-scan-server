@@ -19,8 +19,8 @@ def ipp(op, request_id, attrs=b"", document=b""):
     )
     return b"\x02\x00" + op.to_bytes(2, "big") + request_id.to_bytes(4, "big") + common + attrs + b"\x03" + document
 
-def request(body, chunked=False):
-    s = socket.create_connection(HOST)
+def request(body, chunked=False, expect=False):
+    s = socket.create_connection(HOST, timeout=5)
     if chunked:
         head = (
             b"POST /ipp/print HTTP/1.1\r\n"
@@ -42,7 +42,17 @@ def request(body, chunked=False):
             b"Content-Length: " + str(len(body)).encode() + b"\r\n"
             b"Connection: close\r\n\r\n"
         )
-        s.sendall(head + body)
+        if expect:
+            s.sendall(head.replace(b"Connection: close", b"Expect: 100-continue\r\nConnection: close"))
+            interim = b""
+            while not interim.endswith(b"\r\n\r\n"):
+                part = s.recv(1)
+                assert part, interim
+                interim += part
+            assert interim == b"HTTP/1.1 100 Continue\r\n\r\n", interim
+            s.sendall(body)
+        else:
+            s.sendall(head + body)
     response = b""
     while True:
         part = s.recv(4096)
@@ -52,30 +62,39 @@ def request(body, chunked=False):
     s.close()
     return response
 
-printer = attr(0x45, "printer-uri", "ipp://127.0.0.1:18631/ipp/print")
-create = request(ipp(0x0005, 101, printer))
-assert b"200 OK" in create, create
-assert b"job-id" in create, create
-assert b"job-uri" in create, create
+def reply_ipp(response, status=0):
+    header, data = response.split(b"\r\n\r\n", 1)
+    assert b"200 OK" in header and int.from_bytes(data[2:4], "big") == status, response
+    return data
 
-job_id = (
-    bytes([0x21])
-    + len(b"job-id").to_bytes(2, "big")
-    + b"job-id"
-    + (4).to_bytes(2, "big")
-    + (1).to_bytes(4, "big")
-)
-document = b"PWG-WINDOWS-CHUNKED-REGRESSION"
-send = request(
-    ipp(
-        0x0006,
-        102,
-        printer + job_id + attr(0x49, "document-format", "image/pwg-raster"),
-        document,
-    ),
-    chunked=True,
-)
-assert b"200 OK" in send, send
-assert b"job-state" in send, send
-assert SINK.read_bytes() == document
-print("Windows Create-Job + chunked Send-Document regression OK")
+def job_value(data, name):
+    start = data.index(name) + len(name)
+    size = int.from_bytes(data[start:start + 2], "big")
+    return data[start + 2:start + 2 + size]
+
+printer = attr(0x45, "printer-uri", "ipp://127.0.0.1:18631/ipp/print")
+create = reply_ipp(request(ipp(0x0005, 101, printer), expect=True))
+first = job_value(create, b"job-id")
+uri = attr(0x45, "job-uri", job_value(create, b"job-uri"))
+second = job_value(reply_ipp(request(ipp(0x0005, 102, printer))), b"job-id")
+assert first != second
+job_id = attr(0x21, "job-id", first)
+second_id = attr(0x21, "job-id", second)
+last = attr(0x22, "last-document", b"\x01")
+unknown = attr(0x21, "job-id", b"\x7f\xff\xff\xff")
+document = Path("tests/minibox-pwg.ras").read_bytes()
+
+before = SINK.read_bytes()
+for chunked in (False, True):
+    reply_ipp(request(ipp(0x0006, 103, printer + unknown + last, document), chunked), 0x0406)
+    assert SINK.read_bytes() == before
+reply_ipp(request(ipp(0x0008, 104, printer + second_id)))
+assert int.from_bytes(job_value(reply_ipp(request(ipp(0x0009, 105, uri))), b"job-state"), "big") == 3
+reply_ipp(request(ipp(0x0006, 106, printer + job_id + last, document), chunked=True))
+printed = SINK.read_bytes()
+assert b"ENTER LANGUAGE=PCLXL" in printed
+assert int.from_bytes(job_value(reply_ipp(request(ipp(0x0009, 107, uri))), b"job-state"), "big") == 9
+reply_ipp(request(ipp(0x0006, 108, printer + job_id + last, document)), 0x0404)
+reply_ipp(request(ipp(0x0006, 109, printer + second_id + last, document)), 0x0404)
+assert SINK.read_bytes() == printed
+print("Windows IPP job identity, chunked PWG, cancellation and HTTP 100 Continue: OK")

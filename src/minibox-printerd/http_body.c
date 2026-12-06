@@ -62,6 +62,9 @@ int minibox_http_parse_body(const unsigned char *b,size_t n,
             seen_te=1;
             if(!value_eq_ci(p,z,"chunked"))return -4;
             chunked=1;
+        } else if(e-i>=7&&lower_eq(b+i,"Expect:",7)){
+            if(o->expect_continue||!value_eq_ci(b+i+7,e-i-7,"100-continue"))return -5;
+            o->expect_continue=1;
         }
         i=e+2;
     }

@@ -273,7 +273,10 @@ int mb_mdns_run(const mb_service_t *services,size_t count,
     if(bind(fd,(struct sockaddr*)&bind_addr,sizeof bind_addr)) {
         rc=-errno;close(fd);return rc;
     }
-    if((rc=wifi_ipv4(ip,&interface_ip))) {close(fd);return rc;}
+    /* procd can start before Wi-Fi STA has an IPv4 lease. Stay alive so
+     * a late association or DHCP reply still brings discovery online. */
+    while(!*stop&&wifi_ipv4(ip,&interface_ip))sleep(1);
+    if(*stop){close(fd);return 0;}
     memset(&group,0,sizeof group);
     group.imr_multiaddr=dst.sin_addr;group.imr_interface=interface_ip;
     if(setsockopt(fd,IPPROTO_IP,IP_ADD_MEMBERSHIP,&group,sizeof group)) {
