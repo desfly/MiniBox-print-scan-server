@@ -79,7 +79,38 @@ static void assert_jpeg_after_readimage(const struct sink *s,unsigned block_heig
         assert(s->data[i+n-2]==0xff&&s->data[i+n-1]==0xd9);
     }
 }
+static void test_neutral_sgray_matches_srgb(void)
+{
+    struct mb_pwg_pcl converter;
+    struct sink gray={0},rgb={0};
+    unsigned char h[1796],row[1+2*(1+128*3)];
+    unsigned components;
+
+    for(components=1;components<=3;components+=2){
+        struct sink *sink=components==1?&gray:&rgb;
+        size_t pos=0;
+        header(h,256,8,8,8*components,256*components,components==1?18:19,components);
+        mb_pwg_pcl_init(&converter);
+        assert(mb_pwg_pcl_feed(&converter,(const unsigned char *)"RaS2",4,wr,sink)==0);
+        feed_chunks(&converter,h,sizeof h,13,sink);
+        row[pos++]=7;
+        for(unsigned block=0;block<2;block++){
+            row[pos++]=129;
+            for(unsigned x=0;x<128;x++){
+                memset(row+pos,(int)(128*block+x),components);
+                pos+=components;
+            }
+        }
+        feed_chunks(&converter,row,pos,37,sink);
+        assert(mb_pwg_pcl_finish(&converter,wr,sink)==0);
+        mb_pwg_pcl_reset(&converter);
+    }
+    assert(gray.used==rgb.used);
+    assert(!memcmp(gray.data,rgb.data,gray.used));
+}
+
 int main(void){
+    test_neutral_sgray_matches_srgb();
     unsigned char h[1796],doc[4+1796+64];size_t n;
     struct mb_pwg_pcl p;struct sink s={0};
 

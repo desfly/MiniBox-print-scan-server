@@ -356,7 +356,11 @@ static int jpeg_block_start(struct mb_pwg_pcl *s){
     b->cinfo.image_width=s->width;
     b->cinfo.image_height=target;
     b->cinfo.input_components=3;
-    b->cinfo.in_color_space=JCS_RGB;
+    /* Each neutral sGray value maps exactly to Y=g, Cb=Cr=128.
+     * Supplying those samples preserves the capture's three-component
+     * JPEG and avoids converting the same grey value from RGB per pixel. */
+    b->cinfo.in_color_space=(s->color_space==18&&s->bits_per_pixel==8)?
+                            JCS_YCbCr:JCS_RGB;
     jpeg_set_defaults(&b->cinfo);
     jpeg_set_quality(&b->cinfo,M1522_JPEG_QUALITY,TRUE);
     {
@@ -464,6 +468,8 @@ static int parse_header(struct mb_pwg_pcl *s){
         free_page(s);return -3;
     }
     s->line_cap=s->bytes_per_line;s->line_used=0;s->row=0;s->color_value_bytes=unit;
+    memset(s->gray_hist,0,sizeof s->gray_hist);
+    s->gray_samples=0;
     s->pages++;return 0;
 }
 /* Expand 1-bit PWG monochrome to RGB bytes before the same single JPEG
@@ -511,16 +517,13 @@ static int emit_continuous_line(struct mb_pwg_pcl *s,mb_pwg_write_fn fn,void *ct
         if(!s->mono||s->mono_cap<(size_t)s->width*3u)return -1;
         for(x=0;x<s->width;x++){
             unsigned char g=s->line[x];
-            uint64_t add=(uint64_t)s->gray_hist[g]+s->repeat_lines;
-            s->gray_hist[g]=(uint32_t)(add>0xffffffffu?0xffffffffu:add);
+            /* Counts are per page and bounded by PWG_MAX_WIDTH * PWG_MAX_HEIGHT. */
+            s->gray_hist[g]+=s->repeat_lines;
             s->mono[(size_t)x*3u+0u]=g;
-            s->mono[(size_t)x*3u+1u]=g;
-            s->mono[(size_t)x*3u+2u]=g;
+            s->mono[(size_t)x*3u+1u]=128;
+            s->mono[(size_t)x*3u+2u]=128;
         }
-        {
-            uint64_t add=(uint64_t)s->gray_samples+(uint64_t)s->width*s->repeat_lines;
-            s->gray_samples=(uint32_t)(add>0xffffffffu?0xffffffffu:add);
-        }
+        s->gray_samples+=s->width*s->repeat_lines;
         row=s->mono;
     }
     for(i=0;i<s->repeat_lines;i++){
@@ -570,10 +573,14 @@ static int emit_line(struct mb_pwg_pcl *s,mb_pwg_write_fn fn,void *ctx){
 static int append_repeat_value(struct mb_pwg_pcl *s){
     unsigned i;
     if(s->token_value_used!=s->color_value_bytes)return -1;
-    if(s->token_units>s->line_cap-s->line_used)return -1;
-    if(s->color_value_bytes>1&&s->token_units>s->line_cap/s->color_value_bytes)return -1;
+    size_t bytes=(size_t)s->token_units*s->color_value_bytes;
+    if(bytes>s->line_cap-s->line_used)return -1;
+    if(s->color_value_bytes==1){
+        memset(s->line+s->line_used,s->token_value[0],bytes);
+        s->line_used+=bytes;
+        return 0;
+    }
     for(i=0;i<s->token_units;i++){
-        if(s->line_used+s->color_value_bytes>s->line_cap)return -1;
         memcpy(s->line+s->line_used,s->token_value,s->color_value_bytes);
         s->line_used+=s->color_value_bytes;
     }
