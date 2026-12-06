@@ -120,5 +120,7 @@ Do not repeat USB/port/health tests without new firmware or a regression. Next a
   [the print timing record](M1522-PRINT-TIMING-2026-12-06.md).
 - [x] Recorded the physical Build 550 (r48) print on the HP M1522n.
   The printer showed printing at about 35 s and finished at about 80 s.
-- [ ] Compare the r48 USB write time from the printer daemon log with
-  the recorded r46 USB write time.
+- [x] Compared the physical print logs. USB write dropped from 45.128 s
+  on r46 to 29.166 s on r48, and the MiniBox job dropped from 154.796 s
+  to 69.060 s.
+- [ ] The USB-write target remains 22.6 s for the reference job.
