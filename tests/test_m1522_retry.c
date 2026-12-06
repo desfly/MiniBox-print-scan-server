@@ -2,9 +2,10 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <libusb-1.0/libusb.h>
-int usleep(unsigned int);
+
 
 static int seq_rc[8],seq_done[8],seq_len,calls;
 int libusb_bulk_transfer(libusb_device_handle*d,unsigned char ep,unsigned char*b,int n,int*done,unsigned int t)
@@ -21,7 +22,17 @@ int libusb_release_interface(libusb_device_handle*d,int i){(void)d;(void)i;retur
 void libusb_close(libusb_device_handle*d){(void)d;}
 void libusb_exit(libusb_context*c){(void)c;}
 
+/* Give consecutive zero-length completions a deterministic time budget. */
+static int fake_gettimeofday(struct timeval *tv,void *unused)
+{
+    (void)unused;
+    tv->tv_sec=0;
+    tv->tv_usec=calls*200;
+    return 0;
+}
+#define gettimeofday fake_gettimeofday
 #include "../src/minibox-usb/scan_m1522.c"
+#undef gettimeofday
 
 static void setup(int rc,int done,int n)
 { int i; calls=0; seq_len=n; for(i=0;i<n;i++){seq_rc[i]=rc;seq_done[i]=done;} }
