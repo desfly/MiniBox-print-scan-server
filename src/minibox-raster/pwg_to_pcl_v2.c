@@ -2,6 +2,7 @@
 #include "pwg_to_pcl.h"
 #include <stdio.h>
 #include <jpeglib.h>
+#include <jerror.h>
 #include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 /* Verified from M1522-PRINT-REAL.pcap / HP Universal Printing PCL 6. */
 #define M1522_RENDER_DPI 600u
 #define M1522_JPEG_QUALITY 95
+#define M1522_JPEG_PAGE_MAX (8u * 1024u * 1024u)
 
 /* Capture-locked PCL XL vocabulary.
  * Values are the ones present in M1522-PRINT-REAL.pcap and cross-checked
@@ -93,6 +95,8 @@ struct mb_jpeg_error {
 struct mb_jpeg_block {
     struct jpeg_compress_struct cinfo;
     struct mb_jpeg_error err;
+    struct jpeg_destination_mgr destination;
+    int overflow;
     unsigned char *data;
     unsigned long size;
     unsigned start_line;
@@ -152,6 +156,24 @@ static int pxl_op(mb_pwg_write_fn fn,void *ctx,unsigned op){
 static void jpeg_error_exit(j_common_ptr cinfo){
     struct mb_jpeg_error *e=(struct mb_jpeg_error *)cinfo->err;
     longjmp(e->jump,1);
+}
+/* The HP stream needs the compressed byte count before ReadImage data.
+ * Keep one fixed destination rather than letting jpeg_mem_dest double its
+ * allocation until a dense page exhausts the board. */
+static void jpeg_dest_init(j_compress_ptr cinfo){
+    struct mb_jpeg_block *b=cinfo->client_data;
+    b->destination.next_output_byte=b->data;
+    b->destination.free_in_buffer=M1522_JPEG_PAGE_MAX;
+}
+static boolean jpeg_dest_full(j_compress_ptr cinfo){
+    struct mb_jpeg_block *b=cinfo->client_data;
+    b->overflow=1;
+    ERREXIT(cinfo,JERR_BUFFER_SIZE);
+    return FALSE;
+}
+static void jpeg_dest_finish(j_compress_ptr cinfo){
+    struct mb_jpeg_block *b=cinfo->client_data;
+    b->size=M1522_JPEG_PAGE_MAX-b->destination.free_in_buffer;
 }
 static void jpeg_block_free(struct mb_pwg_pcl *s){
     struct mb_jpeg_block *b=(struct mb_jpeg_block *)s->image_ctx;
@@ -322,7 +344,15 @@ static int jpeg_block_start(struct mb_pwg_pcl *s){
         free(b->data);free(b);return -1;
     }
     jpeg_create_compress(&b->cinfo);b->created=1;
-    jpeg_mem_dest(&b->cinfo,&b->data,&b->size);
+    b->data=malloc(M1522_JPEG_PAGE_MAX);
+    if(!b->data){
+        jpeg_destroy_compress(&b->cinfo);free(b);return -1;
+    }
+    b->destination.init_destination=jpeg_dest_init;
+    b->destination.empty_output_buffer=jpeg_dest_full;
+    b->destination.term_destination=jpeg_dest_finish;
+    b->cinfo.client_data=b;
+    b->cinfo.dest=&b->destination;
     b->cinfo.image_width=s->width;
     b->cinfo.image_height=target;
     b->cinfo.input_components=3;
@@ -348,7 +378,7 @@ static int jpeg_block_write_row(struct mb_pwg_pcl *s,const unsigned char *row){
     struct mb_jpeg_block *b=(struct mb_jpeg_block *)s->image_ctx;
     JSAMPROW scan[1];
     if(!b||b->rows_written>=b->rows_target)return -1;
-    if(setjmp(b->err.jump))return -1;
+    if(setjmp(b->err.jump))return b->overflow?MB_PWG_PAGE_TOO_LARGE:-1;
     scan[0]=(JSAMPROW)row;
     {
         unsigned long long begun=mb_millis();
@@ -363,14 +393,17 @@ static int jpeg_block_finish(struct mb_pwg_pcl *s,mb_pwg_write_fn fn,void *ctx){
     struct mb_jpeg_block *b=(struct mb_jpeg_block *)s->image_ctx;
     unsigned char emb[5]={0xfa,0,0,0,0};
     if(!b||b->rows_written!=b->rows_target)return -1;
-    if(setjmp(b->err.jump)){jpeg_block_free(s);return -1;}
+    if(setjmp(b->err.jump)){
+        int rc=b->overflow?MB_PWG_PAGE_TOO_LARGE:-1;
+        jpeg_block_free(s);return rc;
+    }
     {
         unsigned long long begun=mb_millis();
         jpeg_finish_compress(&b->cinfo);
         b->jpeg_cpu_ms+=mb_millis()-begun;
     }
     if(!b->data||!b->size||b->size>0xffffffffUL){jpeg_block_free(s);return -1;}
-    if(pxl_u16(fn,ctx,b->start_line,PXL_A_START_LINE)||
+    if(page_start(s,fn,ctx)||pxl_u16(fn,ctx,b->start_line,PXL_A_START_LINE)||
        pxl_u16(fn,ctx,b->rows_target,PXL_A_BLOCK_HEIGHT)||
        pxl_u8(fn,ctx,PXL_V_JPEG_COMPRESSION,PXL_A_COMPRESS_MODE)||pxl_op(fn,ctx,PXL_O_READ_IMAGE)){
         jpeg_block_free(s);return -1;
@@ -393,7 +426,7 @@ static int jpeg_block_finish(struct mb_pwg_pcl *s,mb_pwg_write_fn fn,void *ctx){
     return 0;
 }
 
-static int parse_header(struct mb_pwg_pcl *s,mb_pwg_write_fn fn,void *ctx){
+static int parse_header(struct mb_pwg_pcl *s){
     unsigned unit;
     s->xdpi=be32(s->header+276);s->ydpi=be32(s->header+280);
     s->page_width_points=be32(s->header+352);s->page_height_points=be32(s->header+356);
@@ -431,7 +464,6 @@ static int parse_header(struct mb_pwg_pcl *s,mb_pwg_write_fn fn,void *ctx){
         free_page(s);return -3;
     }
     s->line_cap=s->bytes_per_line;s->line_used=0;s->row=0;s->color_value_bytes=unit;
-    if(page_start(s,fn,ctx)){free_page(s);return -4;}
     s->pages++;return 0;
 }
 /* Expand 1-bit PWG monochrome to RGB bytes before the same single JPEG
@@ -461,9 +493,13 @@ static int emit_1bit_line(struct mb_pwg_pcl *s,mb_pwg_write_fn fn,void *ctx){
         struct mb_jpeg_block *b;
         if(!s->image_ctx&&jpeg_block_start(s))return -1;
         b=(struct mb_jpeg_block *)s->image_ctx;
-        if(jpeg_block_write_row(s,s->mono))return -1;
+        int rc=jpeg_block_write_row(s,s->mono);
+        if(rc)return rc;
         if(++s->row>s->height)return -1;
-        if(b->rows_written==b->rows_target&&jpeg_block_finish(s,fn,ctx))return -1;
+        if(b->rows_written==b->rows_target){
+            rc=jpeg_block_finish(s,fn,ctx);
+            if(rc)return rc;
+        }
     }
     return 0;
 }
@@ -491,9 +527,13 @@ static int emit_continuous_line(struct mb_pwg_pcl *s,mb_pwg_write_fn fn,void *ct
         struct mb_jpeg_block *b;
         if(!s->image_ctx&&jpeg_block_start(s))return -1;
         b=(struct mb_jpeg_block *)s->image_ctx;
-        if(jpeg_block_write_row(s,row))return -1;
+        int rc=jpeg_block_write_row(s,row);
+        if(rc)return rc;
         if(++s->row>s->height)return -1;
-        if(b->rows_written==b->rows_target&&jpeg_block_finish(s,fn,ctx))return -1;
+        if(b->rows_written==b->rows_target){
+            rc=jpeg_block_finish(s,fn,ctx);
+            if(rc)return rc;
+        }
     }
     return 0;
 }
@@ -508,7 +548,7 @@ static int emit_line(struct mb_pwg_pcl *s,mb_pwg_write_fn fn,void *ctx){
                     s->color_space,
                     (unsigned long long)s->diag_black,
                     (unsigned long long)s->diag_pixels);
-        if(s->image_ctx&&jpeg_block_finish(s,fn,ctx))return -1;
+
         if(s->color_space==18&&s->bits_per_pixel==8&&s->gray_samples){
             unsigned v,unique=0,minv=255,maxv=0;
             uint64_t mid=0,black=s->gray_hist[0],white=s->gray_hist[255];
@@ -553,7 +593,7 @@ static int consume_byte(struct mb_pwg_pcl *s,unsigned char ch,
     case MB_PWG_HEADER:
         s->header[s->header_used++]=ch;
         if(s->header_used==PWG_HEADER_SIZE){
-            rc=parse_header(s,fn,ctx);if(rc)return rc;
+            rc=parse_header(s);if(rc)return rc;
             s->phase=MB_PWG_REPEAT;
         }
         return 0;

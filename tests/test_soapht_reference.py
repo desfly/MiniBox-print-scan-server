@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 from pathlib import Path
-import re
 
 root=Path(__file__).resolve().parents[1]
 raw=bytes.fromhex(''.join((root/'tests/reference/m1522-soapht-2026-09-16/SOAPHT-OUT.hex').read_text().split()))
@@ -30,8 +29,10 @@ for x in ('<ImagesToTransfer>0</ImagesToTransfer>','<InputSource>Platen</InputSo
 for x in ('<JobId>2</JobId>','<JobToken></JobToken>','<DocumentDescription></DocumentDescription>'):
  assert x in retrieve, x
 
-# Lock production literals/semantics to the captured protocol.
-for x in ('Host: http:0','User-Agent: gSOAP/2.7','Transfer-Encoding: chunked',
+# Validate protocol fields shared by both sessions. The September fixture
+# retains its original 2.7 header above. The production pre-scan sequence
+# from a522cf6 identifies itself as 2.8.
+for x in ('Host: http:0','User-Agent: gSOAP/2.8','Transfer-Encoding: chunked',
  '<ImagesToTransfer>0</ImagesToTransfer>','<RetrieveImageTimeout>300</RetrieveImageTimeout>',
  '<JobToken></JobToken>','<DocumentDescription></DocumentDescription>'):
  assert x in src, x

@@ -5,6 +5,8 @@
 
 typedef int (*mb_pwg_write_fn)(void *ctx,const unsigned char *data,size_t len);
 
+#define MB_PWG_PAGE_TOO_LARGE (-10)
+
 enum mb_pwg_phase {
     MB_PWG_MAGIC=0,
     MB_PWG_HEADER,

@@ -225,6 +225,36 @@ int main(void){
     assert_jpeg_after_readimage(&s,1,1);
     mb_pwg_pcl_reset(&p);
 
+    /* A high-entropy page must fail inside the JPEG memory budget before
+     * starting a PCL XL page or passing any bytes to the USB sink. */
+    {
+        unsigned char row[1+32*(1+128*3)];
+        uint32_t random=0x338c5be5u;
+        int rc=0;
+        unsigned y,i,k;
+        memset(&s,0,sizeof s);header(h,4096,4096,8,24,4096*3,19,3);
+        u32(h+276,600);u32(h+280,600);
+        mb_pwg_pcl_init(&p);
+        assert(mb_pwg_pcl_feed(&p,(const unsigned char *)"RaS2",4,wr,&s)==0);
+        assert(mb_pwg_pcl_feed(&p,h,sizeof h,wr,&s)==0);
+        row[0]=0;
+        for(y=0;y<4096&&!rc;y++){
+            for(i=1;i<sizeof row;){
+                row[i++]=129; /* 128 literal RGB pixels */
+                for(k=0;k<128*3;k++){
+                    random^=random<<13;
+                    random^=random>>17;
+                    random^=random<<5;
+                    row[i++]=(unsigned char)random;
+                }
+            }
+            rc=mb_pwg_pcl_feed(&p,row,sizeof row,wr,&s);
+        }
+        assert(rc==MB_PWG_PAGE_TOO_LARGE);
+        assert(s.used==0);
+        mb_pwg_pcl_reset(&p);
+    }
+
     puts("PWG Raster -> capture-derived M1522 PCL XL contract OK");
     return 0;
 }

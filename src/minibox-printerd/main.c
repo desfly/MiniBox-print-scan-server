@@ -64,13 +64,27 @@ static void ps_close(print_session*s){
     m1522_print_close(s);
 }
 #endif
-/* Requests are serialized by the event loop. Record USB sink failure separately
- * from malformed PWG input so IPP reports a server/device error accurately. */
-static int pwg_sink_failed;
+struct pwg_output {
+    print_session *session;
+    int opened,failed;
+    unsigned long long open_ms;
+};
 static int pwg_write(void *ctx,const unsigned char *buf,size_t len){
-    int rc=ps_write((print_session*)ctx,buf,len);
-    if(rc)pwg_sink_failed=1;
+    struct pwg_output *output=ctx;
+    int rc;
+    if(!output->opened){
+        unsigned long long start=mono_ms();
+        rc=ps_open(&output->session);
+        output->open_ms=mono_ms()-start;
+        if(rc){output->failed=1;return rc;}
+        output->opened=1;
+    }
+    rc=ps_write(output->session,buf,len);
+    if(rc)output->failed=1;
     return rc;
+}
+static void pwg_close(struct pwg_output *output){
+    if(output->opened)ps_close(output->session);
 }
 static void ipp_reply(int fd,const struct ipp_request*r,uint16_t status){unsigned char out[256];size_t n=ipp_build_status(out,sizeof out,r,status);if(!n){reply_text(fd,500,"Internal Server Error","IPP response build failed\n");return;}reply_data(fd,200,"OK","application/ipp",out,n);}
 static void ipp_attributes_reply(int fd,const struct ipp_request*r,const unsigned char*request,size_t request_len){unsigned char full[2048],out[2048];char host[64]="minibox",uri[128];size_t n;if(gethostname(host,sizeof host-1)!=0||!host[0])strcpy(host,"minibox");host[sizeof host-1]=0;if(snprintf(uri,sizeof uri,"ipp://%s.local/ipp/print",host)>=(int)sizeof uri){ipp_reply(fd,r,0x0500);return;}n=ipp_build_printer_attributes(full,sizeof full,r,uri,minibox_m1522_present());if(!n){ipp_reply(fd,r,0x0500);return;}n=ipp_filter_requested_attributes(out,sizeof out,full,n,request,request_len);if(!n){ipp_reply(fd,r,0x0400);return;}reply_data(fd,200,"OK","application/ipp",out,n);}
@@ -161,7 +175,7 @@ static void manage_job(int fd,const struct ipp_request *r,const unsigned char *b
     ipp_job_reply(fd,r,j->id,j->state);
 }
 static int read_more(int fd,unsigned char*b,size_t*used,size_t cap,size_t total){ssize_t n;size_t want;if(*used>=cap||*used>=total)return-1;want=cap-*used;if(want>total-*used)want=total-*used;n=minibox_recv_retry(fd,b+*used,want);if(n<=0)return-1;*used+=(size_t)n;return 0;}
-static void serve_post(int fd,unsigned char*body,size_t have,size_t total){struct ipp_request r;size_t off=0;int dr,format;print_session*ps=0;unsigned char io[IO_CHUNK];size_t consumed,remain;unsigned long long started_ms=mono_ms(),opened_ms=0;if(have<8){while(have<8&&have<total)if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}}if(ipp_parse_header(body,have,&r)){reply_text(fd,400,"Bad Request","invalid IPP header\n");return;}fprintf(stderr,"minibox-printerd: ipp operation=%s(0x%04x) request_id=%lu body_len=%zu mode=length\n",ipp_operation_name(r.operation),(unsigned)r.operation,(unsigned long)r.request_id,total);if(r.operation==IPP_OP_VALIDATE_JOB){while(have<total&&have<IPP_PREFIX_CAP){if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP attributes\n");return;}}if(have!=total){ipp_reply(fd,&r,0x0400);return;}dr=ipp_check_document_format(body,have);ipp_reply(fd,&r,dr>0?0x040a:dr<0?0x0400:0);return;}if(r.operation==IPP_OP_CREATE_JOB||r.operation==IPP_OP_GET_JOB_ATTRIBUTES||
+static void serve_post(int fd,unsigned char*body,size_t have,size_t total){struct ipp_request r;size_t off=0;int dr,format;print_session*ps=0;unsigned char io[IO_CHUNK];size_t consumed,remain;unsigned long long started_ms=mono_ms();if(have<8){while(have<8&&have<total)if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP body\n");return;}}if(ipp_parse_header(body,have,&r)){reply_text(fd,400,"Bad Request","invalid IPP header\n");return;}fprintf(stderr,"minibox-printerd: ipp operation=%s(0x%04x) request_id=%lu body_len=%zu mode=length\n",ipp_operation_name(r.operation),(unsigned)r.operation,(unsigned long)r.request_id,total);if(r.operation==IPP_OP_VALIDATE_JOB){while(have<total&&have<IPP_PREFIX_CAP){if(read_more(fd,body,&have,IPP_PREFIX_CAP,total)){reply_text(fd,400,"Bad Request","truncated IPP attributes\n");return;}}if(have!=total){ipp_reply(fd,&r,0x0400);return;}dr=ipp_check_document_format(body,have);ipp_reply(fd,&r,dr>0?0x040a:dr<0?0x0400:0);return;}if(r.operation==IPP_OP_CREATE_JOB||r.operation==IPP_OP_GET_JOB_ATTRIBUTES||
    r.operation==IPP_OP_GET_JOBS||r.operation==IPP_OP_CANCEL_JOB){
     if(total>IPP_PREFIX_CAP){ipp_reply(fd,&r,0x0400);return;}
     while(have<total){
@@ -185,7 +199,45 @@ if(have>off){
 struct print_job_record *job=document_job(fd,&r,body,off);
 if(!job)return;
 job->state=JOB_ABORTED;
-if(ps_open(&ps)){fprintf(stderr,"minibox-printerd: stage=usb-open-failed path=content-length elapsed_ms=%llu\n",mono_ms()-started_ms);ipp_reply(fd,&r,0x0507);return;}opened_ms=mono_ms();consumed=have;remain=total-consumed;if(format==IPP_DOCUMENT_PWG_RASTER){struct mb_pwg_pcl cv;int prc=0;pwg_sink_failed=0;mb_pwg_pcl_init(&cv);if(have>off)prc=mb_pwg_pcl_feed(&cv,body+off,have-off,pwg_write,ps);while(!prc&&remain){size_t want=remain>sizeof io?sizeof io:remain;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){mb_pwg_pcl_reset(&cv);ps_close(ps);reply_text(fd,400,"Bad Request","truncated PWG Raster document\n");return;}prc=mb_pwg_pcl_feed(&cv,io,(size_t)n,pwg_write,ps);remain-=(size_t)n;}if(!prc)prc=mb_pwg_pcl_finish(&cv,pwg_write,ps);fprintf(stderr,"minibox-printerd: stage=pwg-length-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu\n",prc,cv.pages,total-off,mono_ms()-started_ms,opened_ms-started_ms);if(prc)fprintf(stderr,"minibox-printerd: stage=pwg-raster rc=%d\n",prc);mb_pwg_pcl_reset(&cv);if(prc){int sink_failed=pwg_sink_failed;ps_close(ps);fprintf(stderr,"minibox-printerd: stage=pwg-error kind=%s rc=%d\n",sink_failed?"usb-io":"pwg-parse-or-encode",prc);ipp_reply(fd,&r,sink_failed?0x0507:0x0400);return;}}else{if(have>off&&ps_write(ps,body+off,have-off)){ps_close(ps);ipp_reply(fd,&r,0x0507);return;}while(remain){size_t want=remain>sizeof io?sizeof io:remain;ssize_t n=minibox_recv_retry(fd,io,want);if(n<=0){ps_close(ps);reply_text(fd,400,"Bad Request","truncated print document\n");return;}if(ps_write(ps,io,(size_t)n)){ps_close(ps);ipp_reply(fd,&r,0x0507);return;}remain-=(size_t)n;}}ps_close(ps);fprintf(stderr,"minibox-printerd: stage=job-closed path=content-length input_bytes=%zu elapsed_ms=%llu\n",total-off,mono_ms()-started_ms);job->state=JOB_COMPLETED;ipp_job_reply(fd,&r,job->id,job->state);}
+consumed=have;
+remain=total-consumed;
+if(format==IPP_DOCUMENT_PWG_RASTER){
+    struct mb_pwg_pcl cv;
+    struct pwg_output output={0};
+    int prc=0;
+    mb_pwg_pcl_init(&cv);
+    if(have>off)prc=mb_pwg_pcl_feed(&cv,body+off,have-off,pwg_write,&output);
+    while(!prc&&remain){
+        size_t want=remain>sizeof io?sizeof io:remain;
+        ssize_t n=minibox_recv_retry(fd,io,want);
+        if(n<=0){
+            mb_pwg_pcl_reset(&cv);pwg_close(&output);
+            reply_text(fd,400,"Bad Request","truncated PWG Raster document\n");return;
+        }
+        prc=mb_pwg_pcl_feed(&cv,io,(size_t)n,pwg_write,&output);
+        remain-=(size_t)n;
+    }
+    if(!prc)prc=mb_pwg_pcl_finish(&cv,pwg_write,&output);
+    fprintf(stderr,"minibox-printerd: stage=pwg-length-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu sink_error=%d\n",
+            prc,cv.pages,total-off,mono_ms()-started_ms,output.open_ms,output.failed);
+    mb_pwg_pcl_reset(&cv);pwg_close(&output);
+    if(prc){
+        ipp_reply(fd,&r,output.failed?0x0507:prc==MB_PWG_PAGE_TOO_LARGE?0x0408:0x0400);return;
+    }
+}else{
+    if(ps_open(&ps)){ipp_reply(fd,&r,0x0507);return;}
+    if(have>off&&ps_write(ps,body+off,have-off)){ps_close(ps);ipp_reply(fd,&r,0x0507);return;}
+    while(remain){
+        size_t want=remain>sizeof io?sizeof io:remain;
+        ssize_t n=minibox_recv_retry(fd,io,want);
+        if(n<=0){ps_close(ps);reply_text(fd,400,"Bad Request","truncated print document\n");return;}
+        if(ps_write(ps,io,(size_t)n)){ps_close(ps);ipp_reply(fd,&r,0x0507);return;}
+        remain-=(size_t)n;
+    }
+    ps_close(ps);
+}
+fprintf(stderr,"minibox-printerd: stage=job-closed path=content-length input_bytes=%zu elapsed_ms=%llu\n",total-off,mono_ms()-started_ms);
+job->state=JOB_COMPLETED;ipp_job_reply(fd,&r,job->id,job->state);}
 static ssize_t chunk_read_limited(struct minibox_chunk_reader *r,unsigned char *buf,size_t cap,size_t *total){
     ssize_t n=minibox_chunk_read(r,buf,cap);
     if(n<=0)return n;
@@ -197,7 +249,7 @@ static void serve_post_chunked(int fd,const unsigned char *initial,size_t initia
     struct minibox_chunk_reader cr;struct ipp_request r;
     unsigned char prefix[IPP_PREFIX_CAP],io[IO_CHUNK];
     size_t have=0,off=0,total=0;int dr,format;print_session *ps=0;ssize_t n;
-    unsigned long long started_ms=mono_ms(), opened_ms=0;
+    unsigned long long started_ms=mono_ms();
     minibox_chunk_reader_init(&cr,fd,initial,initial_len);
     while(have<8){
         n=chunk_read_limited(&cr,prefix+have,sizeof prefix-have,&total);
@@ -256,31 +308,32 @@ static void serve_post_chunked(int fd,const unsigned char *initial,size_t initia
     struct print_job_record *job=document_job(fd,&r,prefix,off);
     if(!job)return;
     job->state=JOB_ABORTED;
-    if(ps_open(&ps)){
-        fprintf(stderr,"minibox-printerd: stage=usb-open-failed elapsed_ms=%llu\n",
-                mono_ms()-started_ms);
-        ipp_reply(fd,&r,0x0507);return;
-    }
-    opened_ms=mono_ms();
     if(format==IPP_DOCUMENT_PWG_RASTER){
-        struct mb_pwg_pcl cv;int prc=0;
-        pwg_sink_failed=0;
+        struct mb_pwg_pcl cv;
+        struct pwg_output output={0};
+        int prc=0;
         mb_pwg_pcl_init(&cv);
-        if(have>off)prc=mb_pwg_pcl_feed(&cv,prefix+off,have-off,pwg_write,ps);
+        if(have>off)prc=mb_pwg_pcl_feed(&cv,prefix+off,have-off,pwg_write,&output);
         while(!prc){
             n=chunk_read_limited(&cr,io,sizeof io,&total);
-            if(n==-2){mb_pwg_pcl_reset(&cv);ps_close(ps);reply_text(fd,413,"Payload Too Large","print job too large\n");return;}
-            if(n<0){mb_pwg_pcl_reset(&cv);ps_close(ps);reply_text(fd,400,"Bad Request","malformed chunked print document\n");return;}
+            if(n<0){
+                mb_pwg_pcl_reset(&cv);pwg_close(&output);
+                if(n==-2)reply_text(fd,413,"Payload Too Large","print job too large\n");
+                else reply_text(fd,400,"Bad Request","malformed chunked print document\n");
+                return;
+            }
             if(!n)break;
-            prc=mb_pwg_pcl_feed(&cv,io,(size_t)n,pwg_write,ps);
+            prc=mb_pwg_pcl_feed(&cv,io,(size_t)n,pwg_write,&output);
         }
-        if(!prc)prc=mb_pwg_pcl_finish(&cv,pwg_write,ps);
-        fprintf(stderr,
-                "minibox-printerd: stage=pwg-chunked-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu\n",
-                prc,cv.pages,total-off,mono_ms()-started_ms,opened_ms-started_ms);
-        mb_pwg_pcl_reset(&cv);
-        if(prc){int sink_failed=pwg_sink_failed;ps_close(ps);fprintf(stderr,"minibox-printerd: stage=pwg-error kind=%s rc=%d\n",sink_failed?"usb-io":"pwg-parse-or-encode",prc);ipp_reply(fd,&r,sink_failed?0x0507:0x0400);return;}
+        if(!prc)prc=mb_pwg_pcl_finish(&cv,pwg_write,&output);
+        fprintf(stderr,"minibox-printerd: stage=pwg-chunked-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu sink_error=%d\n",
+                prc,cv.pages,total-off,mono_ms()-started_ms,output.open_ms,output.failed);
+        mb_pwg_pcl_reset(&cv);pwg_close(&output);
+        if(prc){
+            ipp_reply(fd,&r,output.failed?0x0507:prc==MB_PWG_PAGE_TOO_LARGE?0x0408:0x0400);return;
+        }
     }else{
+        if(ps_open(&ps)){ipp_reply(fd,&r,0x0507);return;}
         if(have>off&&ps_write(ps,prefix+off,have-off)){
             ps_close(ps);ipp_reply(fd,&r,0x0507);return;
         }
@@ -291,8 +344,8 @@ static void serve_post_chunked(int fd,const unsigned char *initial,size_t initia
             if(!n)break;
             if(ps_write(ps,io,(size_t)n)){ps_close(ps);ipp_reply(fd,&r,0x0507);return;}
         }
+        ps_close(ps);
     }
-    ps_close(ps);
     fprintf(stderr,"minibox-printerd: stage=job-closed input_bytes=%zu elapsed_ms=%llu\n",
             total-off,mono_ms()-started_ms);
     job->state=JOB_COMPLETED;
