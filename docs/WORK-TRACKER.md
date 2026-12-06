@@ -118,5 +118,7 @@ Do not repeat USB/port/health tests without new firmware or a regression. Next a
 - [x] Recorded the r46 physical FastStone print, USBPCAP reference transfers,
   r48 changes, automatic checks, and the hardware measurement target in
   [the print timing record](M1522-PRINT-TIMING-2026-12-06.md).
-- [ ] Compare USB write time and time to visible printer activity on the
-  same MiniBox, HP M1522n, and Windows document after the r48 build.
+- [x] Recorded the physical Build 550 (r48) print on the HP M1522n.
+  The printer showed printing at about 35 s and finished at about 80 s.
+- [ ] Compare the r48 USB write time from the printer daemon log with
+  the recorded r46 USB write time.
