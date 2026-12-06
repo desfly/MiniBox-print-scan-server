@@ -112,3 +112,11 @@ Do not repeat USB/port/health tests without new firmware or a regression. Next a
 - [x] Read-only hardware layout check: the real `firmware` MTD partition is 16,580,608 bytes, exactly matching the CI size gate; `u-boot` (131,072 bytes) and final `art` (65,536 bytes) are separate. No MTD contents were read or written. Kernel console configuration mentions `ttyATH0,115200`, but physical UART recovery remains unverified/nonfunctional and this is not flash approval.
 - [ ] Obtain green PR checks and a firmware artifact from the exact PR head.
 - [ ] RAM-boot before flashing and verify board boot, Ethernet/Wi-Fi/ART, USB services and `http://<MiniBox-IP>/`. CI does not establish hardware compatibility or a safe flash/recovery path.
+
+## 2026-12-06 — M1522n print latency
+
+- [x] Recorded the r46 physical FastStone print, USBPCAP reference transfers,
+  r48 changes, automatic checks, and the hardware measurement target in
+  [the print timing record](M1522-PRINT-TIMING-2026-12-06.md).
+- [ ] Compare USB write time and time to visible printer activity on the
+  same MiniBox, HP M1522n, and Windows document after the r48 build.

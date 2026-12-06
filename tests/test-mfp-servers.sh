@@ -220,6 +220,52 @@ out=Path('/tmp/printed.bin').read_bytes()
 assert b'@PJL ENTER LANGUAGE=PCLXL' in out, 'omitted format did not produce PCL XL'
 assert b'JFIF' in out, 'omitted format did not encode JPEG'
 PY
+# The HP USB submission boundaries must not depend on the HTTP framing.
+python3 - <<'PY'
+from pathlib import Path
+from random import Random
+from re import findall
+from struct import pack_into
+from urllib.request import Request, urlopen
+
+small = Path('/tmp/pwg-default-print.req').read_bytes()
+raster_offset = small.index(b'RaS2')
+header = bytearray(Path('tests/minibox-pwg.ras').read_bytes()[4:1800])
+for offset in (372, 376, 392):
+    pack_into('>I', header, offset, 1024)
+rng = Random(1522)
+rows = bytearray()
+for _ in range(1024):
+    rows.append(0)  # PWG row repeat count minus one.
+    pixels = rng.randbytes(1024)
+    for offset in range(0, len(pixels), 128):
+        rows.append(129)  # A run of 128 literal bytes.
+        rows.extend(pixels[offset:offset + 128])
+body = small[:raster_offset] + b'RaS2' + header + rows
+log = Path('/tmp/printerd.log')
+block = 256 * 1024
+previous = None
+for framing in ('length', 'chunked'):
+    start = log.stat().st_size
+    data = body if framing == 'length' else (
+        body[offset:offset + 8192] for offset in range(0, len(body), 8192)
+    )
+    request = Request('http://127.0.0.1:18631/ipp/print', data=data,
+                      headers={'Content-Type': 'application/ipp'})
+    with urlopen(request, timeout=20) as reply:
+        wire = reply.read()
+    assert len(wire) > 9 and wire[2:4] == b'\x00\x00', wire.hex()
+    printed = Path('/tmp/printed.bin').read_bytes()
+    assert printed.endswith(b'\x1b%-12345X@PJL EOJ\n\x1b%-12345X')
+    writes = [int(n) for n in findall(rb'minibox-test-sink: write_bytes=(\d+)',
+                                      log.read_bytes()[start:])]
+    full, tail = divmod(len(printed), block)
+    assert full and tail and writes == [block] * full + [tail], writes
+    if previous is not None:
+        assert printed == previous, 'HTTP framing changed the PCL XL stream'
+    previous = printed
+    print(f'PWG {framing} USB blocks: {writes}')
+PY
 python3 tests/test-windows-ipp-job.py
 python3 tests/test-large-print.py >/tmp/large.size
 [ "$(cat /tmp/large.size)" -gt 65536 ]

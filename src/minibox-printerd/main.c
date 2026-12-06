@@ -14,6 +14,7 @@
 #include "../minibox-ipp/ipp.h"
 #include "../minibox-raster/pwg_to_pcl.h"
 #include "../minibox-usb/m1522_presence.h"
+#include "../minibox-usb/usb_backend.h"
 #include "http_body.h"
 #ifndef MINIBOX_TEST_PRINT_SINK
 #include "../minibox-usb/print_m1522.h"
@@ -38,7 +39,10 @@ static void reply_text(int fd,int code,const char*reason,const char*body){reply_
 #ifdef MINIBOX_TEST_PRINT_SINK
 typedef FILE print_session;
 static int ps_open(print_session **s){const char*p=getenv("MINIBOX_TEST_PRINT_FILE");if(!p)return-90;*s=fopen(p,"wb");return *s?0:-91;}
-static int ps_write(print_session*s,const unsigned char*b,size_t n){return fwrite(b,1,n,s)==n?0:-92;}
+static int ps_write(print_session*s,const unsigned char*b,size_t n){
+    fprintf(stderr,"minibox-test-sink: write_bytes=%zu\n",n);
+    return fwrite(b,1,n,s)==n?0:-92;
+}
 static void ps_close(print_session*s){if(s)(void)fclose(s);}
 #else
 typedef struct m1522_print_session print_session;
@@ -66,25 +70,57 @@ static void ps_close(print_session*s){
 #endif
 struct pwg_output {
     print_session *session;
+    unsigned char *block;
+    size_t used;
     int opened,failed;
-    unsigned long long open_ms;
+    unsigned long long open_ms,write_ms;
 };
-static int pwg_write(void *ctx,const unsigned char *buf,size_t len){
-    struct pwg_output *output=ctx;
+
+static int pwg_flush(struct pwg_output *output){
     int rc;
+    unsigned long long start;
+    if(!output->used)return 0;
     if(!output->opened){
-        unsigned long long start=mono_ms();
+        start=mono_ms();
         rc=ps_open(&output->session);
         output->open_ms=mono_ms()-start;
         if(rc){output->failed=1;return rc;}
         output->opened=1;
     }
-    rc=ps_write(output->session,buf,len);
-    if(rc)output->failed=1;
-    return rc;
+    start=mono_ms();
+    rc=ps_write(output->session,output->block,output->used);
+    output->write_ms+=mono_ms()-start;
+    if(rc){output->failed=1;return rc;}
+    output->used=0;
+    return 0;
 }
+
+static int pwg_write(void *ctx,const unsigned char *buf,size_t len){
+    struct pwg_output *output=ctx;
+    if(!output->block){
+        output->block=malloc(MINIBOX_M1522_USB_PRINT_BLOCK);
+        if(!output->block){output->failed=1;return -1;}
+    }
+    /* HP UPD groups the PJL/PCL XL commands and JPEG into the same
+     * 256 KiB requests. Only a successful document flushes the short tail. */
+    while(len){
+        size_t room=MINIBOX_M1522_USB_PRINT_BLOCK-output->used;
+        size_t take=len<room?len:room;
+        memcpy(output->block+output->used,buf,take);
+        output->used+=take;
+        buf+=take;
+        len-=take;
+        if(output->used==MINIBOX_M1522_USB_PRINT_BLOCK){
+            int rc=pwg_flush(output);
+            if(rc)return rc;
+        }
+    }
+    return 0;
+}
+
 static void pwg_close(struct pwg_output *output){
     if(output->opened)ps_close(output->session);
+    free(output->block);
 }
 static void ipp_reply(int fd,const struct ipp_request*r,uint16_t status){unsigned char out[256];size_t n=ipp_build_status(out,sizeof out,r,status);if(!n){reply_text(fd,500,"Internal Server Error","IPP response build failed\n");return;}reply_data(fd,200,"OK","application/ipp",out,n);}
 /* Use the interface and port that accepted the request. A client that
@@ -258,8 +294,9 @@ if(format==IPP_DOCUMENT_PWG_RASTER){
         remain-=(size_t)n;
     }
     if(!prc)prc=mb_pwg_pcl_finish(&cv,pwg_write,&output);
-    fprintf(stderr,"minibox-printerd: stage=pwg-length-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu sink_error=%d\n",
-            prc,cv.pages,total-off,mono_ms()-started_ms,output.open_ms,output.failed);
+    if(!prc)prc=pwg_flush(&output);
+    fprintf(stderr,"minibox-printerd: stage=pwg-length-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu usb_write_ms=%llu sink_error=%d\n",
+            prc,cv.pages,total-off,mono_ms()-started_ms,output.open_ms,output.write_ms,output.failed);
     mb_pwg_pcl_reset(&cv);pwg_close(&output);
     if(prc){
         ipp_reply(fd,&r,output.failed?0x0507:prc==MB_PWG_PAGE_TOO_LARGE?0x0408:0x0400);return;
@@ -366,8 +403,9 @@ static void serve_post_chunked(int fd,const unsigned char *initial,size_t initia
             prc=mb_pwg_pcl_feed(&cv,io,(size_t)n,pwg_write,&output);
         }
         if(!prc)prc=mb_pwg_pcl_finish(&cv,pwg_write,&output);
-        fprintf(stderr,"minibox-printerd: stage=pwg-chunked-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu sink_error=%d\n",
-                prc,cv.pages,total-off,mono_ms()-started_ms,output.open_ms,output.failed);
+        if(!prc)prc=pwg_flush(&output);
+        fprintf(stderr,"minibox-printerd: stage=pwg-chunked-finish rc=%d pages=%u input_bytes=%zu elapsed_ms=%llu usb_open_ms=%llu usb_write_ms=%llu sink_error=%d\n",
+                prc,cv.pages,total-off,mono_ms()-started_ms,output.open_ms,output.write_ms,output.failed);
         mb_pwg_pcl_reset(&cv);pwg_close(&output);
         if(prc){
             ipp_reply(fd,&r,output.failed?0x0507:prc==MB_PWG_PAGE_TOO_LARGE?0x0408:0x0400);return;

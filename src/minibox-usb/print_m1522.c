@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "print_m1522.h"
+#include "usb_backend.h"
 #include "../minibox-ipp/print_job.h"
 #include <string.h>
 #include <stdio.h>
@@ -27,7 +28,7 @@ if(len>SIZE_MAX-s->requested_bytes)return -2;
 s->requested_bytes+=len;
 /* Printer back-pressure exceeded 5s in the observed USB trace. Keep
  * a bounded wait; the stream layer advances only by reported progress. */
-return minibox_print_document(m1522_sink,s,buf,len,16384,30000);}
+return minibox_print_document(m1522_sink,s,buf,len,MINIBOX_M1522_USB_PRINT_BLOCK,30000);}
 void m1522_print_close(struct m1522_print_session *s){if(!s)return;if(s->opened){
     fprintf(stderr,"minibox-usb: requested_bytes=%zu bulk_out_bytes=%zu calls=%u first_error=%d complete=%s\n",
             s->requested_bytes,s->usb_bytes,s->usb_calls,s->first_error,
