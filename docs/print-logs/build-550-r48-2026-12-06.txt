@@ -1,0 +1,40 @@
+Sun Dec  6 20:38:44 2026 daemon.err minibox-printerd[2254]: minibox-printerd: client peer=[LAN-IP]:53940 protocol=IPP accepted_ms=840911
+Sun Dec  6 20:38:44 2026 daemon.err minibox-printerd[2254]: minibox-printerd: ipp operation=Get-Printer-Attributes(0x000b) request_id=1 body_len=503 mode=length
+Sun Dec  6 20:38:44 2026 daemon.err minibox-printerd[2254]: minibox-printerd: client peer=[LAN-IP]:53941 protocol=IPP accepted_ms=840925
+Sun Dec  6 20:38:44 2026 daemon.err minibox-printerd[2254]: minibox-printerd: ipp operation=Get-Printer-Attributes(0x000b) request_id=4 body_len=186 mode=length
+Sun Dec  6 20:38:45 2026 daemon.err minibox-printerd[2254]: minibox-printerd: client peer=[LAN-IP]:53942 protocol=IPP accepted_ms=842046
+Sun Dec  6 20:38:45 2026 daemon.err minibox-printerd[2254]: minibox-printerd: ipp operation=Validate-Job(0x0004) request_id=2 body_len=440 mode=length
+Sun Dec  6 20:38:45 2026 daemon.err minibox-printerd[2254]: minibox-printerd: client peer=[LAN-IP]:53943 protocol=IPP accepted_ms=842072
+Sun Dec  6 20:38:45 2026 daemon.err minibox-printerd[2254]: minibox-printerd: ipp operation=Create-Job(0x0005) request_id=3 body_len=404 mode=length
+Sun Dec  6 20:38:45 2026 daemon.err minibox-printerd[2254]: minibox-printerd: client peer=[LAN-IP]:53944 protocol=IPP accepted_ms=842104
+Sun Dec  6 20:38:45 2026 daemon.err minibox-printerd[2254]: minibox-printerd: ipp operation=Send-Document(0x0006) request_id=4 mode=chunked
+Sun Dec  6 20:38:45 2026 daemon.err minibox-printerd[2254]: minibox-printerd: document-format=pwg path=chunked
+Sun Dec  6 20:38:45 2026 daemon.err minibox-printerd[2254]: minibox-printerd: payload-prefix=52615332507767526173746572000000
+Sun Dec  6 20:38:45 2026 daemon.err minibox-printerd[2254]: minibox-pwg: dpi=600x600 size=4960x7015 bpc=8 bpp=8 bpl=4960 order=0 cs=18 colors=1
+Sun Dec  6 20:39:25 2026 daemon.err minibox-printerd[2254]: minibox-pwg-hp: JPEG width=4960 height=7015 bytes=4583324 encode_ms=39816 jpeg_cpu_ms=29603
+Sun Dec  6 20:39:25 2026 daemon.err minibox-printerd[2254]: minibox-usb: selected iface=1 alt=0 bulk_out=0x01 bulk_in=0x81
+Sun Dec  6 20:39:28 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=2412 accepted_total=0
+Sun Dec  6 20:39:30 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=2611 accepted_total=262144
+Sun Dec  6 20:39:32 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1447 accepted_total=524288
+Sun Dec  6 20:39:34 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1834 accepted_total=786432
+Sun Dec  6 20:39:35 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1081 accepted_total=1048576
+Sun Dec  6 20:39:36 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1084 accepted_total=1310720
+Sun Dec  6 20:39:38 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1938 accepted_total=1572864
+Sun Dec  6 20:39:39 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1079 accepted_total=1835008
+Sun Dec  6 20:39:40 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1093 accepted_total=2097152
+Sun Dec  6 20:39:42 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1800 accepted_total=2359296
+Sun Dec  6 20:39:44 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1015 accepted_total=2883584
+Sun Dec  6 20:39:48 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=4622 accepted_total=3145728
+Sun Dec  6 20:39:49 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1038 accepted_total=3407872
+Sun Dec  6 20:39:50 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1083 accepted_total=3670016
+Sun Dec  6 20:39:52 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1927 accepted_total=3932160
+Sun Dec  6 20:39:54 2026 daemon.err minibox-printerd[2254]: minibox-usb: bulk slow request=262144 returned=262144 elapsed_ms=1287 accepted_total=4194304
+Sun Dec  6 20:39:54 2026 daemon.err minibox-printerd[2254]: minibox-pwg-hp: JPEG-output bytes=4583324 write_ms=28381 rc=0
+Sun Dec  6 20:39:54 2026 daemon.err minibox-printerd[2254]: minibox-pwg-gray: samples=34794400 unique=256 min=0 max=255 black=56 white=8121527 mid=26672817
+Sun Dec  6 20:39:54 2026 daemon.err minibox-printerd[2254]: minibox-printerd: stage=pwg-chunked-finish rc=0 pages=1 input_bytes=22192847 elapsed_ms=69058 usb_open_ms=5 usb_write_ms=29166 sink_error=0
+Sun Dec  6 20:39:54 2026 daemon.err minibox-printerd[2254]: minibox-usb: requested_bytes=4583859 bulk_out_bytes=4583859 calls=18 first_error=0 complete=yes
+Sun Dec  6 20:39:54 2026 daemon.err minibox-printerd[2254]: minibox-printerd: stage=job-closed input_bytes=22192847 elapsed_ms=69060
+Sun Dec  6 20:39:54 2026 daemon.err minibox-printerd[2254]: minibox-printerd: client peer=[LAN-IP]:53945 protocol=IPP accepted_ms=911166
+Sun Dec  6 20:39:54 2026 daemon.err minibox-printerd[2254]: minibox-printerd: ipp operation=Get-Job-Attributes(0x0009) request_id=5 body_len=236 mode=length
+Sun Dec  6 20:39:58 2026 daemon.err minibox-printerd[2254]: minibox-printerd: client peer=[LAN-IP]:53951 protocol=IPP accepted_ms=914215
+Sun Dec  6 20:39:58 2026 daemon.err minibox-printerd[2254]: minibox-printerd: ipp operation=Get-Printer-Attributes(0x000b) request_id=6 body_len=186 mode=length

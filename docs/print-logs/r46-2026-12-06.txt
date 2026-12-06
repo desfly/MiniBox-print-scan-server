@@ -1,0 +1,12 @@
+Sun Dec  6 18:30:19 2026 daemon.err minibox-printerd[2269]: minibox-printerd: ipp operation=Send-Document(0x0006) request_id=4 mode=chunked
+Sun Dec  6 18:30:19 2026 daemon.err minibox-printerd[2269]: minibox-printerd: document-format=pwg path=chunked
+Sun Dec  6 18:30:19 2026 daemon.err minibox-printerd[2269]: minibox-printerd: payload-prefix=52615332507767526173746572000000
+Sun Dec  6 18:30:19 2026 daemon.err minibox-printerd[2269]: minibox-pwg: dpi=600x600 size=4960x7015 bpc=8 bpp=8 bpl=4960 order=0 cs=18 colors=1
+Sun Dec  6 18:32:08 2026 daemon.err minibox-printerd[2269]: minibox-usb: selected iface=1 alt=0 bulk_out=0x01 bulk_in=0x81
+Sun Dec  6 18:32:08 2026 daemon.err minibox-printerd[2269]: minibox-pwg-hp: JPEG width=4960 height=7015 bytes=4583324 encode_ms=109512 jpeg_cpu_ms=41472
+Sun Dec  6 18:32:51 2026 daemon.err minibox-printerd[2269]: minibox-usb: bulk slow request=16384 returned=16384 elapsed_ms=20104 accepted_total=4096498
+Sun Dec  6 18:32:53 2026 daemon.err minibox-printerd[2269]: minibox-pwg-hp: JPEG-output bytes=4583324 write_ms=45128 rc=0
+Sun Dec  6 18:32:53 2026 daemon.err minibox-printerd[2269]: minibox-pwg-gray: samples=34794400 unique=256 min=0 max=255 black=56 white=8121527 mid=26672817
+Sun Dec  6 18:32:53 2026 daemon.err minibox-printerd[2269]: minibox-printerd: stage=pwg-chunked-finish rc=0 pages=1 input_bytes=22192847 elapsed_ms=154794 usb_open_ms=5 sink_error=0
+Sun Dec  6 18:32:53 2026 daemon.err minibox-printerd[2269]: minibox-usb: requested_bytes=4583859 bulk_out_bytes=4583859 calls=317 first_error=0 complete=yes
+Sun Dec  6 18:32:53 2026 daemon.err minibox-printerd[2269]: minibox-printerd: stage=job-closed input_bytes=22192847 elapsed_ms=154796
