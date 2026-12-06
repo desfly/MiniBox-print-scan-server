@@ -148,7 +148,17 @@ for label in ('print','validate'):
     assert len(wire)>9 and wire[2:4]==b'\x04\x0a', (label,wire.hex())
 assert not Path('/tmp/printed.bin').exists(), 'unsupported document was sent to the print sink'
 PY
-printf '\002\000\000\002\000\000\000\002\003\033EHello MiniBox\014\033E' >/tmp/print.req
+# Explicitly request octet-stream for the legacy RAW/PCL5 print regression.
+# A request without document-format legitimately uses the advertised PWG default.
+python3 - <<'PY'
+from pathlib import Path
+key = b'document-format'
+value = b'application/octet-stream'
+ipp = (bytes((2,0,0,2,0,0,0,2,1,0x49)) +
+       len(key).to_bytes(2,'big') + key +
+       len(value).to_bytes(2,'big') + value + b'\x03')
+Path('/tmp/print.req').write_bytes(ipp + b'\x1bEHello MiniBox\x0c\x1bE')
+PY
 printf '\033EHello MiniBox\014\033E' >/tmp/document.expected
 curl -fsS -o /tmp/print.out -H 'Content-Type: application/ipp' --data-binary @/tmp/print.req http://127.0.0.1:18631/ipp/print
 cmp /tmp/document.expected /tmp/printed.bin
