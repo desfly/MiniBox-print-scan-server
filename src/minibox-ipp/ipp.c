@@ -11,7 +11,9 @@ int ipp_document_format_kind(const unsigned char *buf,size_t len) {
     static const char key[]="document-format";
     static const char raw[]="application/octet-stream";
     static const char pwg[]="image/pwg-raster";
-    /* RFC 8011: when document-format is omitted, use the printer's\n     * advertised document-format-default (image/pwg-raster). */\n    size_t p=8;int seen=0,kind=IPP_DOCUMENT_PWG_RASTER;
+    /* RFC 8011: when document-format is omitted, use the printer's
+     * advertised document-format-default (image/pwg-raster). */
+    size_t p=8;int seen=0,kind=IPP_DOCUMENT_PWG_RASTER;
     if(!buf||len<9)return IPP_DOCUMENT_MALFORMED;
     while(p<len) {
         unsigned char tag=buf[p++];size_t nl,vl;
