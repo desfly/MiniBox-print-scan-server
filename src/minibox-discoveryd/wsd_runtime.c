@@ -39,9 +39,9 @@ static void drop_group(int fd,const struct in_addr *group_addr,
 static void response_id(char *out,size_t cap,unsigned long sequence){
     unsigned long now=(unsigned long)time(NULL);
     unsigned long a=(now^(unsigned long)getpid())&0xffffUL;
-    unsigned long tail=((now&0xffffffffUL)<<16)^(sequence&0xffffUL);
-    (void)snprintf(out,cap,"urn:uuid:4d425744-%04lx-4000-8000-%012lx",
-                   a,tail&0xffffffffffffUL);
+    unsigned long long tail=((now&0xffffffffULL)<<16)^(sequence&0xffffUL);
+    (void)snprintf(out,cap,"urn:uuid:4d425744-%04lx-4000-8000-%012llx",
+                   a,tail&0xffffffffffffULL);
 }
 static void discovery_delay(unsigned long sequence){
     struct timespec ts;unsigned long ms;
