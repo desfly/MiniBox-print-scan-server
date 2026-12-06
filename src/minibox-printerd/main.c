@@ -87,18 +87,43 @@ static void pwg_close(struct pwg_output *output){
     if(output->opened)ps_close(output->session);
 }
 static void ipp_reply(int fd,const struct ipp_request*r,uint16_t status){unsigned char out[256];size_t n=ipp_build_status(out,sizeof out,r,status);if(!n){reply_text(fd,500,"Internal Server Error","IPP response build failed\n");return;}reply_data(fd,200,"OK","application/ipp",out,n);}
-static void ipp_attributes_reply(int fd,const struct ipp_request*r,const unsigned char*request,size_t request_len){unsigned char full[2048],out[2048];char host[64]="minibox",uri[128];size_t n;if(gethostname(host,sizeof host-1)!=0||!host[0])strcpy(host,"minibox");host[sizeof host-1]=0;if(snprintf(uri,sizeof uri,"ipp://%s.local/ipp/print",host)>=(int)sizeof uri){ipp_reply(fd,r,0x0500);return;}n=ipp_build_printer_attributes(full,sizeof full,r,uri,minibox_m1522_present());if(!n){ipp_reply(fd,r,0x0500);return;}n=ipp_filter_requested_attributes(out,sizeof out,full,n,request,request_len);if(!n){ipp_reply(fd,r,0x0400);return;}reply_data(fd,200,"OK","application/ipp",out,n);}
-static int format_job_uri(char *uri,size_t cap,uint32_t id){
-    char host[64]="minibox";
+/* Use the interface and port that accepted the request. A client that
+ * connects by IP must be able to follow the URI without resolving mDNS. */
+static int format_printer_uri(int fd,char *uri,size_t cap){
+    struct sockaddr_in local;
+    socklen_t len=sizeof local;
+    char address[INET_ADDRSTRLEN];
     int n;
-    if(gethostname(host,sizeof host-1)!=0||!host[0])strcpy(host,"minibox");
-    host[sizeof host-1]=0;
-    n=snprintf(uri,cap,"ipp://%s.local/ipp/print/jobs/%lu",host,(unsigned long)id);
+    if(getsockname(fd,(struct sockaddr *)&local,&len)||
+       len<sizeof local||local.sin_family!=AF_INET||
+       !inet_ntop(AF_INET,&local.sin_addr,address,sizeof address))return -1;
+    n=snprintf(uri,cap,"ipp://%s:%u/ipp/print",address,(unsigned)ntohs(local.sin_port));
+    return n<0||(size_t)n>=cap?-1:0;
+}
+
+static void ipp_attributes_reply(int fd,const struct ipp_request *r,
+                                 const unsigned char *request,size_t request_len){
+    unsigned char full[2048],out[2048];
+    char uri[128];
+    size_t n;
+    if(format_printer_uri(fd,uri,sizeof uri)){ipp_reply(fd,r,0x0500);return;}
+    n=ipp_build_printer_attributes(full,sizeof full,r,uri,minibox_m1522_present());
+    if(!n){ipp_reply(fd,r,0x0500);return;}
+    n=ipp_filter_requested_attributes(out,sizeof out,full,n,request,request_len);
+    if(!n){ipp_reply(fd,r,0x0400);return;}
+    reply_data(fd,200,"OK","application/ipp",out,n);
+}
+
+static int format_job_uri(int fd,char *uri,size_t cap,uint32_t id){
+    char printer_uri[128];
+    int n;
+    if(format_printer_uri(fd,printer_uri,sizeof printer_uri))return -1;
+    n=snprintf(uri,cap,"%s/jobs/%lu",printer_uri,(unsigned long)id);
     return n<0||(size_t)n>=cap?-1:0;
 }
 static void ipp_job_reply(int fd,const struct ipp_request *r,uint32_t id,uint32_t state){
     unsigned char out[512];char uri[192];size_t n;
-    if(format_job_uri(uri,sizeof uri,id)){ipp_reply(fd,r,0x0500);return;}
+    if(format_job_uri(fd,uri,sizeof uri,id)){ipp_reply(fd,r,0x0500);return;}
     n=ipp_build_job_response(out,sizeof out,r,id,uri,state);
     if(!n){ipp_reply(fd,r,0x0500);return;}
     reply_data(fd,200,"OK","application/ipp",out,n);
@@ -171,7 +196,7 @@ static void manage_job(int fd,const struct ipp_request *r,const unsigned char *b
             char uri[192];
             j=&jobs[i];
             if(!pending(j))continue;
-            if(format_job_uri(uri,sizeof uri,j->id)){n=0;break;}
+            if(format_job_uri(fd,uri,sizeof uri,j->id)){n=0;break;}
             n=ipp_append_job(out,sizeof out,n,j->id,uri,j->state);
             if(!n)break;
         }

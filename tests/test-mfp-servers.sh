@@ -119,7 +119,7 @@ for value in (
     b'sgray_8',
 ):
     assert value in data, f'missing IPP attribute/value: {value!r}'
-assert b'ipp://' in data and b'.local/ipp/print' in data, 'printer URI not aligned with actual host name'
+assert b'ipp://127.0.0.1:18631/ipp/print' in data, 'printer URI does not match the connected address and port'
 assert b'black_1' not in data, 'black_1 must not be advertised: Windows otherwise rasterizes grayscale to 1-bit'
 assert b'srgb_8' not in data, 'srgb_8 must not be advertised by a monochrome printer contract'
 assert data[-1:] == b'\x03', 'IPP response missing end-of-attributes tag'

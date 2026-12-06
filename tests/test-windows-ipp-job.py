@@ -75,7 +75,9 @@ def job_value(data, name):
 printer = attr(0x45, "printer-uri", "ipp://127.0.0.1:18631/ipp/print")
 create = reply_ipp(request(ipp(0x0005, 101, printer), expect=True))
 first = job_value(create, b"job-id")
-uri = attr(0x45, "job-uri", job_value(create, b"job-uri"))
+job_uri = job_value(create, b"job-uri")
+assert job_uri.startswith(b"ipp://127.0.0.1:18631/ipp/print/jobs/")
+uri = attr(0x45, "job-uri", job_uri)
 second = job_value(reply_ipp(request(ipp(0x0005, 102, printer))), b"job-id")
 assert first != second
 assert reply_ipp(request(ipp(0x000a, 103, printer))).count(b"job-id") == 2
