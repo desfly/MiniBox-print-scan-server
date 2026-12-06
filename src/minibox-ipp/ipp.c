@@ -224,20 +224,16 @@ size_t ipp_build_printer_attributes(unsigned char*o,size_t c,const struct ipp_re
     return p;
 }
 
-size_t ipp_build_job_response(unsigned char *o,size_t cap,
-                              const struct ipp_request *r,
-                              uint32_t job_id,const char *job_uri,
-                              uint32_t job_state){
+size_t ipp_append_job(unsigned char *o,size_t cap,size_t len,
+                      uint32_t job_id,const char *job_uri,uint32_t job_state){
     size_t p;
     const unsigned char group=0x02,end=0x03;
-    unsigned char id[4],state[4]={(unsigned char)(job_state>>24),(unsigned char)(job_state>>16),(unsigned char)(job_state>>8),(unsigned char)job_state};
-    if(!o||!r||!job_id||!job_uri||!job_uri[0])return 0;
-    if(!(p=ipp_build_status(o,cap,r,0)))return 0;
-    p--; /* Replace end-of-attributes with the required Job Attributes group. */
-    id[0]=(unsigned char)(job_id>>24);
-    id[1]=(unsigned char)(job_id>>16);
-    id[2]=(unsigned char)(job_id>>8);
-    id[3]=(unsigned char)job_id;
+    const unsigned char id[4]={(unsigned char)(job_id>>24),(unsigned char)(job_id>>16),
+                               (unsigned char)(job_id>>8),(unsigned char)job_id};
+    const unsigned char state[4]={(unsigned char)(job_state>>24),(unsigned char)(job_state>>16),
+                                  (unsigned char)(job_state>>8),(unsigned char)job_state};
+    if(!o||!len||len>cap||o[len-1]!=end||!job_id||!job_uri||!job_uri[0])return 0;
+    p=len-1;
     if(put(o,cap,&p,&group,1)||
        attr(o,cap,&p,0x45,"job-uri",job_uri,strlen(job_uri))||
        attr(o,cap,&p,0x21,"job-id",id,sizeof id)||
@@ -245,6 +241,13 @@ size_t ipp_build_job_response(unsigned char *o,size_t cap,
        attr(o,cap,&p,0x44,"job-state-reasons","none",4)||
        put(o,cap,&p,&end,1))return 0;
     return p;
+}
+
+size_t ipp_build_job_response(unsigned char *o,size_t cap,
+                              const struct ipp_request *r,
+                              uint32_t job_id,const char *job_uri,
+                              uint32_t job_state){
+    return ipp_append_job(o,cap,ipp_build_status(o,cap,r,0),job_id,job_uri,job_state);
 }
 
 /* RFC 8011 requested-attributes: a collection of keyword values in the

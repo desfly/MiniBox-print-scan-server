@@ -19,11 +19,11 @@ def ipp(op, request_id, attrs=b"", document=b""):
     )
     return b"\x02\x00" + op.to_bytes(2, "big") + request_id.to_bytes(4, "big") + common + attrs + b"\x03" + document
 
-def request(body, chunked=False, expect=False):
+def request(body, chunked=False, expect=False, path=b"/ipp/print"):
     s = socket.create_connection(HOST, timeout=5)
     if chunked:
         head = (
-            b"POST /ipp/print HTTP/1.1\r\n"
+            b"POST " + path + b" HTTP/1.1\r\n"
             b"Host: minibox\r\n"
             b"Content-Type: application/ipp\r\n"
             b"Transfer-Encoding: chunked\r\n"
@@ -36,7 +36,7 @@ def request(body, chunked=False, expect=False):
         s.sendall(b"0\r\n\r\n")
     else:
         head = (
-            b"POST /ipp/print HTTP/1.1\r\n"
+            b"POST " + path + b" HTTP/1.1\r\n"
             b"Host: minibox\r\n"
             b"Content-Type: application/ipp\r\n"
             b"Content-Length: " + str(len(body)).encode() + b"\r\n"
@@ -78,6 +78,8 @@ first = job_value(create, b"job-id")
 uri = attr(0x45, "job-uri", job_value(create, b"job-uri"))
 second = job_value(reply_ipp(request(ipp(0x0005, 102, printer))), b"job-id")
 assert first != second
+assert reply_ipp(request(ipp(0x000a, 103, printer))).count(b"job-id") == 2
+job_path = b"/ipp/print/jobs/" + str(int.from_bytes(first, "big")).encode()
 job_id = attr(0x21, "job-id", first)
 second_id = attr(0x21, "job-id", second)
 last = attr(0x22, "last-document", b"\x01")
@@ -89,7 +91,7 @@ for chunked in (False, True):
     reply_ipp(request(ipp(0x0006, 103, printer + unknown + last, document), chunked), 0x0406)
     assert SINK.read_bytes() == before
 reply_ipp(request(ipp(0x0008, 104, printer + second_id)))
-assert int.from_bytes(job_value(reply_ipp(request(ipp(0x0009, 105, uri))), b"job-state"), "big") == 3
+assert int.from_bytes(job_value(reply_ipp(request(ipp(0x0009, 105, uri), path=job_path)), b"job-state"), "big") == 3
 reply_ipp(request(ipp(0x0006, 106, printer + job_id + last, document), chunked=True))
 printed = SINK.read_bytes()
 assert b"ENTER LANGUAGE=PCLXL" in printed

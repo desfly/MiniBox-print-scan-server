@@ -20,6 +20,8 @@ int ipp_check_document_format(const unsigned char *buf,size_t len);
 const char *ipp_operation_name(uint16_t op);
 size_t ipp_build_status(unsigned char *out,size_t cap,const struct ipp_request *r,uint16_t status);
 size_t ipp_build_printer_attributes(unsigned char *out,size_t cap,const struct ipp_request *r,const char *printer_uri,int mfp_online);
+size_t ipp_append_job(unsigned char *out,size_t cap,size_t len,
+                      uint32_t id,const char *uri,uint32_t state);
 size_t ipp_build_job_response(unsigned char *out,size_t cap,
                               const struct ipp_request *r,
                               uint32_t job_id,const char *job_uri,
