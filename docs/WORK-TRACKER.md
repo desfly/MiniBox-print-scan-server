@@ -124,3 +124,6 @@ Do not repeat USB/port/health tests without new firmware or a regression. Next a
   on r46 to 29.166 s on r48, and the MiniBox job dropped from 154.796 s
   to 69.060 s.
 - [ ] The USB-write target remains 22.6 s for the reference job.
+- [x] Audited the exact Build 550 source and archive, including the
+  HP driver capture, request serialization, scan settings and timeouts,
+  and buffer usage. [Build 550 audit](M1522-BUILD-550-AUDIT.md)
