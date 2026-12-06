@@ -196,6 +196,30 @@ assert b'\xc0\x02\xf8\x03\x6a' in out, out.hex()  # ColorSpace=eRGB; SetColorSpa
 assert b'\xc0\x02\xf8\x65\xb1\xfa' in out, out.hex()  # CompressMode=eJPEG; ReadImage
 assert b'\xff\xd8\xff\xe0' in out and b'JFIF' in out, out.hex()
 PY
+# With document-format omitted, RFC 8011 selects advertised image/pwg-raster.
+# Exercise the live Print-Job path, not only the small IPP parser unit test.
+python3 - <<'PY'
+from pathlib import Path
+explicit=Path('/tmp/pwg-print.req').read_bytes()
+group=explicit.index(b'document-format')-3
+assert explicit[group]==0x49
+name_len=int.from_bytes(explicit[group+1:group+3],'big')
+val_len_pos=group+3+name_len
+val_len=int.from_bytes(explicit[val_len_pos:val_len_pos+2],'big')
+end=val_len_pos+2+val_len
+assert explicit[end]==3
+default=explicit[:group] + b'\x03' + explicit[end+1:]
+Path('/tmp/pwg-default-print.req').write_bytes(default)
+PY
+curl -fsS -o /tmp/pwg-default-print.out -H 'Content-Type: application/ipp' --data-binary @/tmp/pwg-default-print.req http://127.0.0.1:18631/ipp/print
+python3 - <<'PY'
+from pathlib import Path
+wire=Path('/tmp/pwg-default-print.out').read_bytes()
+assert len(wire)>9 and wire[2:4]==b'\x00\x00',wire.hex()
+out=Path('/tmp/printed.bin').read_bytes()
+assert b'@PJL ENTER LANGUAGE=PCLXL' in out, 'omitted format did not produce PCL XL'
+assert b'JFIF' in out, 'omitted format did not encode JPEG'
+PY
 python3 tests/test-large-print.py >/tmp/large.size
 [ "$(cat /tmp/large.size)" -gt 65536 ]
 cmp /tmp/large.expected /tmp/printed.bin
