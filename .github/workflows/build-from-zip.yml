@@ -382,7 +382,7 @@ jobs:
         if: ${{ success() || steps.web_ui_check.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
-          name: minibox-v1-openwrt-25.12.5-integrated-web-ui-TEST-${{ steps.source.outputs.sha }}
+          name: MiniBox-Build-${{ github.run_number }}-TEST
           path: dist/
           if-no-files-found: error
 
