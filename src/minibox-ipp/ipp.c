@@ -259,19 +259,21 @@ size_t ipp_filter_requested_attributes(unsigned char *out,size_t cap,
     const unsigned char *req,size_t req_len){
     size_t p=8,q=0,group=0,selected_count=0;
     char selected[64][96];
-    int all=0,seen=0;
+    int all=0,seen=0,reading_requested=0;
     if(!out||!full||!req||full_len<10||req_len<9||cap<full_len)return 0;
     while(p<req_len){
         unsigned tag=req[p++];size_t nl,vl;
         if(tag==3)break;
-        if(tag>=1&&tag<=5){group=tag;continue;}
+        if(tag>=1&&tag<=5){group=tag;reading_requested=0;continue;}
         if(req_len-p<2)return 0;
         nl=((size_t)req[p]<<8)|req[p+1];p+=2;
         if(nl>req_len-p||req_len-p-nl<2)return 0;
         const unsigned char *name=req+p;p+=nl;
         vl=((size_t)req[p]<<8)|req[p+1];p+=2;
         if(vl>req_len-p)return 0;
-        if(group==1&&tag==0x44&&nl==20&&!memcmp(name,"requested-attributes",20)){
+        if(nl)reading_requested=group==1&&tag==0x44&&nl==20&&
+                                !memcmp(name,"requested-attributes",20);
+        if(reading_requested&&tag==0x44){
             seen=1;
             if(vl==3&&!memcmp(req+p,"all",3))all=1;
             else if(vl&&vl<sizeof selected[0]&&selected_count<64){

@@ -94,8 +94,9 @@ static void check_wire_attributes(const unsigned char*b,size_t n){
  * return only requested printer attributes and keep continuation values. */
 static void test_requested_attributes(void){
     struct ipp_request r={2,0,IPP_OP_GET_PRINTER_ATTRIBUTES,88};
-    unsigned char full[2048],filtered[2048],req[128];
+    unsigned char full[2048],filtered[2048],req[192];
     const char *name="requested-attributes",*value="printer-name";
+    const char *next_value="document-format-supported";
     size_t k=0,n,m,z=strlen(name),v=strlen(value);
     req[k++]=2;req[k++]=0;req[k++]=0;req[k++]=11;
     req[k++]=0;req[k++]=0;req[k++]=0;req[k++]=88;
@@ -103,12 +104,19 @@ static void test_requested_attributes(void){
     req[k++]=0;req[k++]=(unsigned char)z;
     memcpy(req+k,name,z);k+=z;
     req[k++]=0;req[k++]=(unsigned char)v;
-    memcpy(req+k,value,v);k+=v;req[k++]=3;
+    memcpy(req+k,value,v);k+=v;
+    /* RFC 8010 encodes subsequent values with a zero name length. */
+    v=strlen(next_value);
+    req[k++]=0x44;req[k++]=0;req[k++]=0;
+    req[k++]=0;req[k++]=(unsigned char)v;
+    memcpy(req+k,next_value,v);k+=v;req[k++]=3;
     n=ipp_build_printer_attributes(full,sizeof full,&r,"ipp://minibox.local/ipp/print",1);
     assert(n);
     m=ipp_filter_requested_attributes(filtered,sizeof filtered,full,n,req,k);
     assert(m>9&&m<n&&filtered[m-1]==3);
     assert(contains(filtered,m,"printer-name"));
+    assert(attribute_has_exact_value(filtered,m,"document-format-supported","application/octet-stream"));
+    assert(contains(filtered,m,"image/pwg-raster"));
     assert(!contains(filtered,m,"printer-make-and-model"));
     assert(contains(filtered,m,"attributes-charset"));
 }
