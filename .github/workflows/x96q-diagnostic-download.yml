@@ -1,0 +1,52 @@
+name: Package X96Q H313 Diagnostic v2
+
+on:
+  push:
+    branches:
+      - work/x96q-diagnostic-download
+    paths:
+      - ".github/workflows/x96q-diagnostic-download.yml"
+      - "tools/x96q-diagnostic/**"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore and verify the diagnostic disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=Armbian_community_26.11.0-trunk.137_X96q_trixie_current_6.18.64_minimal.img.xz
+          curl --fail --location --retry 3 --retry-all-errors --output "$base" \
+            "https://github.com/armbian/community/releases/download/26.11.0-trunk.137/$base"
+          printf '%s  %s\n' ee8638e95fdf39f5fd12a148cb9ca777664d5ffaa871c25369370e2ba8575131 "$base" | sha256sum -c -
+          image=X96Q-H313-Diagnostic-720p-v2.img
+          xz --decompress --stdout "$base" > "$image"
+          python3 tools/x96q-diagnostic/restore-v2.py "$image"
+
+      - name: Prepare the archive contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir dist
+          image=X96Q-H313-Diagnostic-720p-v2.img
+          xz -1 -T2 -c "$image" > "dist/$image.xz"
+          xz --test "dist/$image.xz"
+          cp tools/x96q-diagnostic/X96Q-H313-Test-Plan-v2.txt dist/
+          (
+            cd dist
+            sha256sum "$image.xz" > "$image.xz.sha256"
+          )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: X96Q-H313-Diagnostic-Build-${{ github.run_number }}
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
