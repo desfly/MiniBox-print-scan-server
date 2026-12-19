@@ -1,0 +1,46 @@
+name: Reclaim old build archives 20261219
+on:
+  push:
+    branches: [maintenance/artifacts-20261219]
+    paths: [.github/workflows/cleanup-20261219.yml]
+permissions:
+  actions: write
+jobs:
+  reclaim:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove only preselected older artifacts, verify preserved runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json,os,subprocess
+          root='repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/'
+          def api(path):
+              return json.loads(subprocess.check_output(['gh','api',root+path]))
+          a=[]
+          for i in range(1,101):
+              page=api('artifacts?per_page=100&page='+str(i))['artifacts']
+              a.extend(x for x in page if not x['expired'])
+              if len(page)<100:break
+          else:raise Exception('too many pages')
+          import time
+          assert os.environ['GITHUB_REPOSITORY'].lower()=='desfly/minibox-print-scan-server'
+          keep=[47911809076,47687372499,47674945624]
+          approved=[[15992751070,22242831,47656584835],[13628955130,22236874,42500743385],[13099618709,22235906,41343923296]]
+          live={x['id']:(x['size_in_bytes'],x['workflow_run']['id']) for x in a if x.get('workflow_run')}
+          assert set(keep)<=set(y for x,y in live.values())
+          for aid,size,rid in approved:
+              assert rid<min(keep) and live.get(aid)==(size,rid)
+          count=freed=0
+          for aid,size,rid in approved:
+              subprocess.run(['gh','api','--method','DELETE',root+'artifacts/'+str(aid)],check=True)
+              count+=1
+              freed+=size
+              if count%50==0:print('PROGRESS',count,freed,flush=True)
+              time.sleep(1)
+          print('FREED',count,freed,flush=True)
+          rest=api('artifacts?per_page=100')
+          print('LEFT',rest['total_count'],sum(x['size_in_bytes'] for x in rest['artifacts']))
+          assert set(keep)<={x['workflow_run']['id'] for x in rest['artifacts'] if x.get('workflow_run')}
+          PY
