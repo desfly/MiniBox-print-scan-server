@@ -1,0 +1,41 @@
+name: Reclaim verified X96Q archive
+on:
+  push:
+    branches: [maintenance/artifacts-20261219]
+    paths: [.github/workflows/archive-20261219.yml]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify source and unpublished release copy before removing Actions duplicate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="repos/$GITHUB_REPOSITORY"
+          test "$root" = "repos/desfly/MiniBox-print-scan-server"
+          src="$root/actions/artifacts/16102480129"
+          file=X96Q-H313-Diagnostic-Build-1.zip
+          sha=2ac3b66613f64b1313fd71488f01a6bcbce5409f51d9b2518f2f701321c5883a
+          gh api "$src" | jq -e '.workflow_run.id==47911809076 and .size_in_bytes==440771460 and .name=="X96Q-H313-Diagnostic-Build-1"'
+          gh api "$src/zip" > "$file"
+          echo "$sha  $file" | sha256sum --check -
+          unzip -tq "$file"
+          gh api "$root/releases" --method POST -f tag_name=x96q-archive-47911809076 -f target_commitish=9d8221f12e05065340fbdd7cdacabcaf99c1148b -f name="X96Q H313 Diagnostic Build 1 (archive)" -f body="GitHub Actions 47911809076 / 16102480129. SHA256 $sha" -F draft=true > release.json
+          jq -e '.draft==true' release.json
+          rid=$(jq -r .id release.json)
+          url=$(jq -r '.upload_url | split("{")[0]' release.json)
+          test "$url" = "https://uploads.github.com/$root/releases/$rid/assets"
+          gh api --method POST "$url?name=$file" -H "Content-Type: application/zip" --input "$file" > asset.json
+          jq -e '.size==440771460 and .state=="uploaded"' asset.json
+          aid=$(jq -r .id asset.json)
+          gh api "$root/releases/assets/$aid" -H 'Accept: application/octet-stream' > verified.zip
+          echo "$sha  verified.zip" | sha256sum --check -
+          cmp "$file" verified.zip
+          gh api "$root/releases/$rid" | jq -e --argjson aid "$aid" '.draft and any(.assets[]; .id==$aid and .size==440771460)'
+          echo "VERIFIED $(jq -r .html_url release.json) $sha"
+          gh api --method DELETE "$src"
+          echo "FREED 1 440771460"
