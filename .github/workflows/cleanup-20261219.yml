@@ -9,38 +9,39 @@ jobs:
   reclaim:
     runs-on: ubuntu-latest
     steps:
-      - name: Remove only preselected older artifacts, verify preserved runs
+      - name: Remove specifically approved older artifacts and verify remaining archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import json,os,subprocess
+          import json,os,subprocess,time
+          assert os.environ['GITHUB_REPOSITORY'].lower()=="desfly/minibox-print-scan-server"
           root='repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/'
-          def api(path):
-              return json.loads(subprocess.check_output(['gh','api',root+path]))
-          a=[]
-          for i in range(1,101):
-              page=api('artifacts?per_page=100&page='+str(i))['artifacts']
-              a.extend(x for x in page if not x['expired'])
-              if len(page)<100:break
-          else:raise Exception('too many pages')
-          import time
-          assert os.environ['GITHUB_REPOSITORY'].lower()=='desfly/minibox-print-scan-server'
-          keep=[47911809076,47687372499,47674945624]
-          approved=[[15992751070,22242831,47656584835],[13628955130,22236874,42500743385],[13099618709,22235906,41343923296]]
-          live={x['id']:(x['size_in_bytes'],x['workflow_run']['id']) for x in a if x.get('workflow_run')}
-          assert set(keep)<=set(y for x,y in live.values())
-          for aid,size,rid in approved:
-              assert rid<min(keep) and live.get(aid)==(size,rid)
-          count=freed=0
-          for aid,size,rid in approved:
-              subprocess.run(['gh','api','--method','DELETE',root+'artifacts/'+str(aid)],check=True)
-              count+=1
-              freed+=size
-              if count%50==0:print('PROGRESS',count,freed,flush=True)
+          plan=json.loads(r'''{"keep":[{"id":16004488939,"size":22243897,"name":"minibox-v1-openwrt-25.12.5-integrated-web-ui-TEST-d4dba9fceb9bd6fff98d37af00283bacbbcfaae3","created":"2026-12-06T19:31:27Z","run":47687372499}],"remove":[{"id":16000895401,"size":22242414,"name":"minibox-v1-openwrt-25.12.5-integrated-web-ui-TEST-d8cbbd20f1169389803eb1ad5d6dd97b3a4fcc3e","created":"2026-12-06T17:34:38Z","run":47674945624}]}''')
+          def inventory():
+              a=[]
+              for i in range(1,101):
+                  page=json.loads(subprocess.check_output(['gh','api',root+'artifacts?per_page=100&page='+str(i)]))['artifacts']
+                  a.extend({'id':x['id'],'size':x['size_in_bytes'],'name':x['name'],'created':x['created_at'],'run':(x.get('workflow_run') or {}).get('id')} for x in page if not x['expired'])
+                  if len(page)<100:break
+              else:raise RuntimeError('too many pages')
+              assert len({x['id'] for x in a})==len(a)
+              return {x['id']:x for x in a}
+          before=inventory()
+          expected={x['id']:x for x in plan['keep']+plan['remove']}
+          assert before==expected, 'Live artifacts differ from approved inventory; no deletion'
+          assert plan['keep'] and plan['remove']
+          assert all(x['run']<min(y['run'] for y in plan['keep']) for x in plan['remove'])
+          print('BEFORE',len(before),sum(x['size'] for x in before.values()),flush=True)
+          freed=0
+          for x in plan['remove']:
+              subprocess.run(['gh','api','--method','DELETE',root+'artifacts/'+str(x['id'])],check=True)
+              freed+=x['size']
+              print('DELETED',x['id'],x['size'],x['run'],flush=True)
               time.sleep(1)
-          print('FREED',count,freed,flush=True)
-          rest=api('artifacts?per_page=100')
-          print('LEFT',rest['total_count'],sum(x['size_in_bytes'] for x in rest['artifacts']))
-          assert set(keep)<={x['workflow_run']['id'] for x in rest['artifacts'] if x.get('workflow_run')}
+          rest=inventory()
+          assert rest=={x['id']:x for x in plan['keep']}, 'Unexpected artifact state after deletion'
+          print('VERIFIED_FREED',len(plan['remove']),freed,flush=True)
+          print('VERIFIED_REMAINING',len(rest),sum(x['size'] for x in rest.values()),flush=True)
+          for x in rest.values():print('KEPT',x['id'],x['run'],x['name'],flush=True)
           PY
